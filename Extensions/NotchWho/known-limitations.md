@@ -1,0 +1,7 @@
+- NotchWho is experimental. No face model ships with it, licensed or otherwise, so out of the box it recognises nobody and asks for native macOS authentication instead. There is no demo or simulated recognition.
+- It is not Face ID and never unlocks the Mac. A match is an in-app result only; it does not replace the password or Touch ID.
+- It uses the built-in colour camera only. There is no depth or infrared sensor, so liveness rests on a look-direction challenge and can be fooled more easily than Face ID.
+- Only one app can use the camera at a time. While Notchako's mirror has it, NotchWho stops any check and waits.
+- It needs the Direct edition of Notchako. The App Store edition never lists or starts NotchWho.
+- It has not yet been run as a signed and notarized app, so team signing, the shared App Group folder and the camera prompt are unverified there. The end-to-end checks so far used debug builds with a scripted face engine and no camera.
+- A build signed without a keychain-access-groups entitlement (a Developer ID build has none) keeps the profile key in the login keychain instead of the Data Protection Keychain, so the "this device only, when unlocked" protection does not apply to that key.

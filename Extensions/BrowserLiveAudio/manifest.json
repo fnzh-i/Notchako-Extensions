@@ -1,0 +1,19 @@
+{
+  "id": "dev.fnsh.notchako.audio",
+  "name": "Browser Live Audio",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "minimumHostVersion": "1.0.0",
+  "publisher": "fnsh",
+  "executionMode": "onDemand",
+  "capabilities": [
+    "audioVisualization",
+    "nowPlaying",
+    "notchActivity"
+  ],
+  "permissions": [
+    "systemAudioCapture"
+  ],
+  "experimental": false,
+  "summary": "Music from any app, browsers included, with bars that follow the beat."
+}

@@ -1,0 +1,27 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+  B00000000000000000000001 = {isa = PBXProject; attributes = {LastUpgradeCheck = 2700;}; buildConfigurationList = B00000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = B00000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (B00000000000000000000004, B00000000000000000000005, B00000000000000000000006); };
+  B00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000011, B00000000000000000000012); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+  B00000000000000000000003 = {isa = PBXGroup; children = (B00000000000000000000007); sourceTree = "<group>";};
+  B00000000000000000000004 = {isa = PBXLegacyTarget; buildArgumentsString = "\"$(PROJECT_DIR)/Distribution/xcode-build.sh\" NotchWho \"$(CONFIGURATION)\""; buildConfigurationList = B00000000000000000000008; buildPhases = (); buildToolPath = /bin/bash; buildWorkingDirectory = "$(PROJECT_DIR)"; dependencies = (); name = NotchWho; passBuildSettingsInEnvironment = 1; productName = NotchWho;};
+  B00000000000000000000005 = {isa = PBXLegacyTarget; buildArgumentsString = "\"$(PROJECT_DIR)/Distribution/xcode-build.sh\" BrowserLiveAudio \"$(CONFIGURATION)\""; buildConfigurationList = B00000000000000000000009; buildPhases = (); buildToolPath = /bin/bash; buildWorkingDirectory = "$(PROJECT_DIR)"; dependencies = (); name = BrowserLiveAudio; passBuildSettingsInEnvironment = 1; productName = BrowserLiveAudio;};
+  B00000000000000000000006 = {isa = PBXLegacyTarget; buildArgumentsString = "\"$(PROJECT_DIR)/Distribution/xcode-build.sh\" NotchakoExtensionKit-Tests \"$(CONFIGURATION)\""; buildConfigurationList = B0000000000000000000000A; buildPhases = (); buildToolPath = /bin/bash; buildWorkingDirectory = "$(PROJECT_DIR)"; dependencies = (); name = "NotchakoExtensionKit-Tests"; passBuildSettingsInEnvironment = 1; productName = "NotchakoExtensionKit-Tests";};
+  B00000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Configuration/Extensions.xcconfig; sourceTree = SOURCE_ROOT;};
+  B00000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000021, B00000000000000000000022); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+  B00000000000000000000009 = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000023, B00000000000000000000024); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+  B0000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000025, B00000000000000000000026); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug;};
+  B00000000000000000000011 = {isa = XCBuildConfiguration; baseConfigurationReference = B00000000000000000000007; buildSettings = {}; name = Debug;};
+  B00000000000000000000012 = {isa = XCBuildConfiguration; baseConfigurationReference = B00000000000000000000007; buildSettings = {}; name = Release;};
+  B00000000000000000000021 = {isa = XCBuildConfiguration; baseConfigurationReference = B00000000000000000000007; buildSettings = {}; name = Debug;};
+  B00000000000000000000022 = {isa = XCBuildConfiguration; baseConfigurationReference = B00000000000000000000007; buildSettings = {}; name = Release;};
+  B00000000000000000000023 = {isa = XCBuildConfiguration; baseConfigurationReference = B00000000000000000000007; buildSettings = {}; name = Debug;};
+  B00000000000000000000024 = {isa = XCBuildConfiguration; baseConfigurationReference = B00000000000000000000007; buildSettings = {}; name = Release;};
+  B00000000000000000000025 = {isa = XCBuildConfiguration; baseConfigurationReference = B00000000000000000000007; buildSettings = {}; name = Debug;};
+  B00000000000000000000026 = {isa = XCBuildConfiguration; baseConfigurationReference = B00000000000000000000007; buildSettings = {}; name = Release;};
+ };
+ rootObject = B00000000000000000000001;
+}

@@ -1,0 +1,51 @@
+# Swift Package Manager build output
+.build/
+.swiftpm/
+Package.resolved
+
+# Build scripts write here (apps, disk images, checksums, scratch builds)
+build/
+
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+
+# macOS
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*~
+
+# Local secrets / env (the example file is the only one kept)
+.env
+.env.*
+*.env
+!Configuration/signing.env.example
+
+# Apple signing files: never commit these
+*.provisionprofile
+*.mobileprovision
+*.p12
+*.p8
+*.cer
+*.certSigningRequest
+*.keychain
+*.keychain-db
+AuthKey_*.p8
+
+# Model weights: NotchWho never ships any, so none can be committed by accident
+*.mlmodel
+*.mlmodelc/
+*.mlpackage/
+*.onnx
+*.safetensors
+*.tflite

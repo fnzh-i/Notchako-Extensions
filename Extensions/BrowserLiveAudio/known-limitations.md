@@ -1,0 +1,2 @@
+- macOS offers no way to ask in advance whether system audio recording is allowed. If macOS refuses by delivering silence instead of an error, the bars stay still and the Extensions page cannot show **Permission required**. Check System Settings > Privacy & Security > Screen & System Audio Recording.
+- If Browser Live Audio is force-quit or crashes, it cannot stop the small now-playing helper it started, which may then keep running for a while. Quitting normally, quitting Notchako or turning the extension off stops it.
