@@ -1,0 +1,40 @@
+# Builds and tests NotchakoExtensionKit, the SDK compiled into Notchako and into
+# every companion. It is never released as an app; an extensionkit-v<version>
+# tag marks a revision that Notchako's release build can pin.
+name: NotchakoExtensionKit
+
+on:
+  pull_request:
+    paths:
+      - "Packages/**"
+      - "Package.swift"
+      - "Distribution/test_layout.py"
+      - "Distribution/extension_manifest.py"
+      - ".github/workflows/extensionkit.yml"
+  push:
+    branches: [main]
+    paths:
+      - "Packages/**"
+      - "Package.swift"
+      - "Distribution/test_layout.py"
+      - "Distribution/extension_manifest.py"
+      - ".github/workflows/extensionkit.yml"
+    tags: ["extensionkit-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check repository layout
+        run: python3 Distribution/test_layout.py
+      - name: Build and test the kit
+        run: |
+          swift build --package-path Packages/NotchakoExtensionKit --scratch-path build/ci/kit
+          swift test --package-path Packages/NotchakoExtensionKit --scratch-path build/ci/kit
+      - name: Build the root manifest used for pinned remote builds
+        run: swift build --scratch-path build/ci/root

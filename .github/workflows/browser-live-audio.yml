@@ -1,0 +1,179 @@
+# Builds and tests Browser Live Audio on its own. A browser-live-audio-v<version> tag also signs,
+# notarizes and packages it, then opens a draft release that a person publishes.
+name: Browser Live Audio
+
+on:
+  pull_request:
+    paths:
+      - "Extensions/BrowserLiveAudio/**"
+      - "Packages/**"
+      - "Distribution/**"
+      - ".github/workflows/browser-live-audio.yml"
+  push:
+    branches: [main]
+    paths:
+      - "Extensions/BrowserLiveAudio/**"
+      - "Packages/**"
+      - "Distribution/**"
+      - ".github/workflows/browser-live-audio.yml"
+    tags: ["browser-live-audio-v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-live-audio-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  EXTENSION: BrowserLiveAudio
+  TAG_PREFIX: browser-live-audio-v
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check scripts and repository layout
+        run: |
+          for script in Distribution/*.sh; do bash -n "$script"; done
+          python3 Distribution/test_layout.py
+      - name: Build
+        run: swift build --package-path "Extensions/$EXTENSION" --scratch-path build/ci/test
+      - name: Test
+        run: swift test --package-path "Extensions/$EXTENSION" --scratch-path build/ci/test
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/browser-live-audio-v')
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches manifest.json
+        id: version
+        run: |
+          version="$(python3 Distribution/extension_manifest.py field "Extensions/$EXTENSION/manifest.json" version)"
+          if [[ "$TAG" != "$TAG_PREFIX$version" ]]; then
+            echo "::error::Tag $TAG does not match manifest version $version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dmg=build/$EXTENSION/$EXTENSION-v$version.dmg" >> "$GITHUB_OUTPUT"
+
+      - name: Look for signing and notary secrets
+        id: secrets
+        env:
+          CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.SIGN_IDENTITY }}
+          TEAM_ID: ${{ secrets.TEAM_ID }}
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}
+        run: |
+          if [[ -n "$CERTIFICATE" && -n "$CERTIFICATE_PASSWORD" && -n "$SIGN_IDENTITY" && -n "$TEAM_ID" ]]; then
+            echo "signing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signing=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No signing secrets: building an ad-hoc app for inspection only. No release is created."
+          fi
+          if [[ -n "$NOTARY_API_KEY_ID" && -n "$NOTARY_API_ISSUER_ID" && -n "$NOTARY_API_KEY" ]]; then
+            echo "notary=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "notary=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No notary secrets: nothing is notarized and no release is created."
+          fi
+
+      - name: Import the signing certificate into a temporary keychain
+        if: steps.secrets.outputs.signing == 'true'
+        env:
+          CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$keychain_password"
+          security create-keychain -p "$keychain_password" "$RUNNER_TEMP/signing.keychain-db"
+          security set-keychain-settings -lut 3600 "$RUNNER_TEMP/signing.keychain-db"
+          security unlock-keychain -p "$keychain_password" "$RUNNER_TEMP/signing.keychain-db"
+          (umask 077 && printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12")
+          security import "$RUNNER_TEMP/certificate.p12" -k "$RUNNER_TEMP/signing.keychain-db" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$RUNNER_TEMP/signing.keychain-db" > /dev/null
+          security list-keychains -d user -s "$RUNNER_TEMP/signing.keychain-db" $(security list-keychains -d user | tr -d '"')
+
+      - name: Build and sign
+        env:
+          SIGNING: ${{ steps.secrets.outputs.signing }}
+          IDENTITY: ${{ secrets.SIGN_IDENTITY }}
+          TEAM: ${{ secrets.TEAM_ID }}
+        run: |
+          if [[ "$SIGNING" == "true" ]]; then
+            SIGN_IDENTITY="$IDENTITY" TEAM_ID="$TEAM" Distribution/build-extension.sh "$EXTENSION"
+          else
+            Distribution/build-extension.sh "$EXTENSION"
+          fi
+
+      - name: Notarize the app
+        if: steps.secrets.outputs.signing == 'true' && steps.secrets.outputs.notary == 'true'
+        env:
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}
+        run: Distribution/notarize.sh "build/$EXTENSION/$EXTENSION.app"
+
+      - name: Package the disk image
+        env:
+          SIGNING: ${{ steps.secrets.outputs.signing }}
+          IDENTITY: ${{ secrets.SIGN_IDENTITY }}
+        run: |
+          if [[ "$SIGNING" == "true" ]]; then
+            SIGN_IDENTITY="$IDENTITY" Distribution/package-dmg.sh "$EXTENSION"
+          else
+            Distribution/package-dmg.sh "$EXTENSION" --allow-adhoc
+          fi
+
+      - name: Notarize the disk image
+        if: steps.secrets.outputs.signing == 'true' && steps.secrets.outputs.notary == 'true'
+        env:
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}
+          DMG: ${{ steps.version.outputs.dmg }}
+        run: Distribution/notarize.sh "$DMG"
+
+      - name: Write checksums and release notes
+        env:
+          DMG: ${{ steps.version.outputs.dmg }}
+        run: |
+          (cd "$(dirname "$DMG")" && shasum -a 256 -c "$(basename "$DMG").sha256")
+          Distribution/release-notes.sh "$EXTENSION" "$DMG" > "build/$EXTENSION/release-notes.md"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.EXTENSION }}-${{ steps.version.outputs.version }}
+          path: |
+            ${{ steps.version.outputs.dmg }}
+            ${{ steps.version.outputs.dmg }}.sha256
+            build/${{ env.EXTENSION }}/release-notes.md
+          if-no-files-found: error
+
+      - name: Create a draft release
+        if: steps.secrets.outputs.signing == 'true' && steps.secrets.outputs.notary == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DMG: ${{ steps.version.outputs.dmg }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: gh release create "$TAG" --draft --verify-tag --title "$EXTENSION $VERSION" --notes-file "build/$EXTENSION/release-notes.md" "$DMG" "$DMG.sha256"
+
+      - name: Delete the temporary keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2> /dev/null || true
+          rm -f "$RUNNER_TEMP/certificate.p12"

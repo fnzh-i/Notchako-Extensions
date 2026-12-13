@@ -1,0 +1,5 @@
+// Used by every configuration in Notchako-Extensions.xcodeproj. The schemes only
+// compile through Distribution/xcode-build.sh; signing happens in
+// Distribution/build-extension.sh.
+MACOSX_DEPLOYMENT_TARGET = 15.0
+CODE_SIGNING_ALLOWED = NO
