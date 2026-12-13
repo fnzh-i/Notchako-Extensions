@@ -60,6 +60,22 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO" 2>/dev/null; }
 [[ "$(plist LSUIElement)" == "true" ]] || fail "LSUIElement must be true: companions are agent apps"
 [[ -n "$(plist LSMinimumSystemVersion)" ]] || fail "LSMinimumSystemVersion is missing"
 
+# URL scheme: the one Notchako opens to start the companion in the background.
+#   extension         scheme
+SCHEMES='
+NotchWho          notchako-notchwho
+BrowserLiveAudio  notchako-liveaudio
+'
+SCHEME="$(awk -v n="$NAME" '$1 == n { print $2 }' <<< "$SCHEMES")"
+if [[ -n "$SCHEME" ]]; then
+  python3 - "$INFO" "$SCHEME" <<'PY' || fail "CFBundleURLTypes must register the $SCHEME scheme"
+import plistlib, sys
+info = plistlib.load(open(sys.argv[1], "rb"))
+schemes = {s for t in info.get("CFBundleURLTypes", []) for s in t.get("CFBundleURLSchemes", [])}
+sys.exit(0 if sys.argv[2] in schemes else 1)
+PY
+fi
+
 # Permissions: the manifest's permissions decide entitlements and usage descriptions.
 python3 - "$MANIFEST" > "$TMP/permissions.txt" <<'PY'
 import json, sys

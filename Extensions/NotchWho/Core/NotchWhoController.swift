@@ -65,7 +65,8 @@ public final class NotchWhoController {
     @ObservationIgnored private let configuration: NotchWhoConfiguration
     @ObservationIgnored private let dependencies: NotchWhoDependencies
     @ObservationIgnored private let enrollment: EnrollmentManager
-    @ObservationIgnored private var engine: NotchWhoEngine?
+    /// Observed (like `authenticationPending`), so `isBusy` changes reach observers.
+    private var engine: NotchWhoEngine?
     /// Observed, so `isCheckingCamera` updates the Settings buttons.
     private var capture: QualityCapture?
     @ObservationIgnored private var coordinator: SessionCoordinator?
@@ -73,7 +74,7 @@ public final class NotchWhoController {
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var limiter = AttemptLimiter()
     @ObservationIgnored private var lastCaptureUpdate = 0
-    @ObservationIgnored private var authenticationPending = false
+    private var authenticationPending = false
     /// The vault delete, cancelled by `cancel()` so a late approval deletes nothing.
     @ObservationIgnored private var deleting: Task<Void, Error>?
 
