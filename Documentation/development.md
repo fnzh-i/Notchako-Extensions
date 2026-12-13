@@ -92,6 +92,12 @@ them opens no camera, captures no audio and shows no system prompt.
 Use `--scratch-path` to keep build output somewhere else, for example
 `swift test --package-path Packages/NotchakoExtensionKit --scratch-path /tmp/kit`.
 
+The end-to-end suite runs Notchako's real extension backend against headless
+stand-ins of both companions over a real socket:
+`NOTCHAKO_BUILD_ROOT=<folder> Distribution/e2e.sh` (see
+[end-to-end-testing.md](end-to-end-testing.md)). The latest results of every
+suite are in [test-results.md](test-results.md).
+
 In Xcode, open `Notchako-Extensions.xcodeproj` and pick a scheme:
 `NotchWho-Release`, `BrowserLiveAudio-Release` or `NotchakoExtensionKit-Tests`.
 The schemes call `Distribution/xcode-build.sh`, which compiles (or, for the
@@ -141,6 +147,8 @@ It never notarizes, uploads or launches anything. The variables are listed in
 - No model weights (`.mlmodel`, `.mlmodelc`, `.mlpackage`, `.onnx`).
 - Nothing from another extension: for example NotchWho has no MediaRemote adapter
   and no audio tap symbols, and Browser Live Audio links neither Vision nor Core ML.
+- No development-only strings in a release app, for example the adapter's
+  `Vendor/` search path, `NOTCHWHO_MANIFEST` or `NOTCHAKO_EXTENSION_IPC_DIR`.
 
 The tables behind the last checks are at the top of the script: which
 entitlement and usage description each permission brings, which permissions the
@@ -153,8 +161,10 @@ no script changes. For an extension called `Example`:
 
 1. Create `Extensions/Example/manifest.json` with every required key: `id`,
    `name`, `version`, `apiVersion`, `publisher`, `executionMode`,
-   `capabilities`, `permissions`, `experimental` (and optionally `summary`,
-   `minimumHostVersion`). The `id` is the app's bundle identifier.
+   `capabilities`, `permissions`, `experimental`, `minimumHostVersion` (the
+   oldest Notchako it works with; `test_layout.py` and `release-notes.sh`
+   require it), and optionally `summary`. The `id` is the app's bundle
+   identifier.
 2. Create `Extensions/Example/Package.swift` with an executable product named
    `Example`. Depend on the kit by relative path,
    `.package(path: "../../Packages/NotchakoExtensionKit")`, and use only the

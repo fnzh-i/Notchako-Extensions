@@ -8,6 +8,19 @@ what the builds contain now.
 Paths are relative to the Notchako repository unless they start with
 `Packages/`, `Extensions/` or `Documentation/` (this repository).
 
+Status after the fixes of 13 December 2026 (details under each finding):
+
+| Finding | Status |
+|---|---|
+| 1. Now playing from a private framework in the variant with companions | Fixed |
+| 2. System uptime not declared in the privacy manifest | Fixed |
+| 3. File timestamps of another app | Fixed |
+| 4. No signed build of the variant with companions | Fixed in the script; not yet run with a real certificate |
+| 5. SDK 15.0 recorded in the executable | Not fixed, on purpose |
+
+Sections 1 and 2 describe the builds as they were inspected, before these
+fixes. Rows that have changed since carry a note.
+
 ## 1. What was built
 
 Nothing was uploaded, signed with a real certificate or launched. Both apps are
@@ -35,7 +48,7 @@ Result: all three pass.
 | Files in the bundle | `Info.plist`, `PkgInfo`, `MacOS/Notchako`, `Resources/AppIcon.icns`, `Resources/PrivacyInfo.xcprivacy`, `_CodeSignature/CodeResources` | the same six files |
 | Mach-O files | only `Contents/MacOS/Notchako` | only `Contents/MacOS/Notchako` |
 | Embedded companion, helper, framework or plug-in | none | none |
-| Linked libraries | 42 entries per architecture, identical to commit 75efdb4 | no Vision, Core ML, LocalAuthentication, CryptoKit; links Security |
+| Linked libraries | 42 entries per architecture, identical to commit 75efdb4 | no Vision, Core ML, LocalAuthentication, CryptoKit; links Security. Since then: links CryptoKit, because the SDK hashes two files of each companion bundle with SHA-256 |
 | MediaRemote | 0 strings, 0 symbols | 0 strings, 0 symbols |
 | `AudioHardwareCreateProcessTap`, `CATapDescription` | present (the approved live audio bars; public Core Audio API) | 0 |
 | NotchWho and face recognition (`notchwho`, `facialRecognition`, `biometric`, `enroll`, `mascot`, `liveness`, `MobileFaceNet`, `MiniFASNet`, `.mlmodel`, `onnx`) | 0 | 0 |
@@ -46,7 +59,7 @@ Result: all three pass.
 | `dlsym` | imported, as in 75efdb4; no object file built from the sources imports it, so it comes from the toolchain's own link step | the same |
 | Login item | `SMAppService.mainApp`, only from the user's switch, as in 75efdb4 | the same |
 | Features that can be switched on after review | none found: editions and the companion allow-list are fixed when compiling; no remote setting is read. Three developer options exist on the command line only (`--motion-lab`, `--snapshot`, `--store-screenshots`), as in 75efdb4. | the same; the allow-list is Browser Live Audio only |
-| Privacy manifest | present; declares UserDefaults (CA92.1) and file timestamps (C617.1); no tracking, no data collected. Matches the APIs found (`UserDefaults`, `contentModificationDate`). | the same file; does not match the APIs found (findings 2 and 3) |
+| Privacy manifest | present; declares UserDefaults (CA92.1) and file timestamps (C617.1); no tracking, no data collected. Matches the APIs found (`UserDefaults`, `contentModificationDate`). | the same file; does not match the APIs found (findings 2 and 3). Since then: its own file, `Support/AppStore-Companions/PrivacyInfo.xcprivacy`, which matches (finding 2) |
 | Minimum macOS | 15.0 in every architecture | 15.0 |
 | SDK recorded in the executable | 15.0 (also in the 75efdb4 build); see finding 5 | 15.0 |
 
@@ -98,6 +111,20 @@ use `CompanionNowPlaying` under `DIRECT_DISTRIBUTION` and change the Music pane
 text. If the owner wants browser music in the store app, describe it to App
 Review and record the decision in the feasibility document.
 
+Status: fixed. The owner decided that this variant's now playing is exactly the
+shipped App Store edition's: Apple Music and Spotify through Apple Events.
+`CompanionNowPlaying` and the now-playing parts of the Browser Live Audio client
+are compiled only under `DIRECT_DISTRIBUTION`. The host never asks the companion
+for now playing in this variant and does not accept its now-playing topics. The
+Music pane says "Live audio bars come from the Browser Live Audio extension."
+Browser Live Audio also ignores a now-playing request from a host signed or
+announced as `dev.fnsh.notchako`. `scripts/verify-distribution.sh` refuses an
+App Store executable that contains `CompanionNowPlaying`. Tested:
+`NowPlayingEditionTests` and the companion's `NowPlayingGateTests`; end-to-end
+suite in this variant (9 passed). Still in the binary: the now-playing message
+types and topic names of `BrowserLiveAudioContract`, which is linked whole; no
+host code uses them.
+
 ### 2. High: the variant with companions reads the system uptime but the privacy manifest does not declare it
 
 `Sources/Notchako/ExtensionHost/ExtensionHost.swift:99` and
@@ -117,6 +144,15 @@ with the reason for measuring time between events inside the app. Add a check
 to `scripts/verify-distribution.sh` that fails when `systemUptime` or
 `mach_absolute_time` is present and the manifest does not declare the category.
 
+Status: fixed. Both uses now read `ExtensionHostClock.now()`
+(`Sources/Notchako/ExtensionHost/ExtensionHostClock.swift`), which uses Swift's
+`SuspendingClock`. The variant has its own manifest,
+`Support/AppStore-Companions/PrivacyInfo.xcprivacy` (UserDefaults CA92.1, file
+timestamps C617.1, with a comment listing each use). The verifier checks that
+the variant ships that file and that its categories cover what the executable
+imports. Result on an arm64 release build: `systemUptime` 0 times,
+`mach_absolute_time` not imported, no system boot time entry needed.
+
 ### 3. Medium: file timestamps of another app are read, and the declared reason covers only the app's own container
 
 `Packages/NotchakoExtensionKit/Sources/NotchakoExtensionRuntime/ExtensionBundleVerdictCache.swift:23-31`
@@ -132,6 +168,15 @@ confirm against Apple's current list of reasons whether any reason fits.
 Fix: build the fingerprint without timestamps (for example device, inode, size
 and the code directory hash), or, if a reason fits, declare it in a manifest for
 this variant.
+
+Status: fixed. The fingerprint now uses URL resource values (file identity,
+size and type) and a SHA-256 of `Info.plist` and `_CodeSignature/CodeResources`;
+no date is read. Discovery reads `manifest.json` the same way. The only `lstat`
+calls left in the SDK are on the socket and its folder in the app group
+container (type, owner and mode). Tested:
+`testNewDatesAloneKeepTheVerdict` (failed on the old code, passes now). Whether
+`C617.1` covers the socket checks is an open point in the feasibility document,
+section 8.
 
 ### 4. Medium: there is no way yet to produce a signed build of the variant with companions
 
@@ -152,6 +197,16 @@ distribution identity, provisioning profile) that adds
 `com.apple.application-identifier` and `com.apple.developer.team-identifier`,
 and make the verifier require the group on a team-signed build of this variant.
 
+Status: fixed in the script, not yet run with a real certificate.
+`scripts/appstore-companions.sh` signs with `APPSTORE_COMPANIONS_SIGN_IDENTITY`
+(an Apple Distribution, 3rd Party Mac Developer Application or Apple
+Development certificate) and `TEAM_ID`, adds `<TEAM_ID>.dev.fnsh.notchako` to a
+temporary copy of the entitlements, and refuses a signature whose team differs.
+The verifier refuses a team-signed build of either extension host without its
+team's group. Tested: the script's option tests (`Distribution/test_scripts.py`,
+37 OK) and a copy re-signed with another group (refused). Still to do: a
+provisioning profile and a real signed build (owner).
+
 ### 5. Medium, existing before this work: the executable records SDK 15.0
 
 `vtool -show-build` reports `minos 15.0, sdk 15.0` for every architecture of
@@ -164,23 +219,38 @@ Fix: confirm at upload validation (see section 5). If it is refused, link with
 the current SDK version (for example by passing the SDK version to the linker's
 `-platform_version`) and test again.
 
+Status: not fixed, on purpose. A fix was tried in `scripts/direct.sh` and
+`scripts/appstore-companions.sh` and then taken out again by the owner's
+decision. The SDK version an app records decides which newer system behaviours
+macOS applies, so a newer value could change how the app looks. Every edition
+keeps recording `sdk 15.0`, like the shipped app. `Distribution/README.md` in
+Notchako ("SDK version in the executable") explains how to change it in all
+scripts at once if upload validation requires it.
+
 ### 6. Information
 
 - Both variants keep three developer options on the command line and the Music
   pane link "Download from GitHub" (shipped variant only). Both existed in
   75efdb4.
 - Release executables are not stripped and contain the build machine's source
-  path of `StoreShots.swift`, as in 75efdb4.
+  path of `StoreShots.swift`, as in 75efdb4. Since then,
+  `scripts/appstore-companions.sh` strips local symbols (`strip -x`); the
+  source path is still there.
 - The variant with companions says "Extensions are separate apps. Install one,
   and it shows up here." with no link. The review notes must tell App Review
   where to get Browser Live Audio.
-- Both repositories have a `.build` folder from before this inspection
+- Both repositories had a `.build` folder from before this inspection
   (Notchako: 12 December 22:50; Notchako-Extensions: 13 December 04:00). Both
-  are ignored by Git.
+  were ignored by Git and have since been deleted.
 
 ## 4. Feasibility document: what is out of date
 
 Re-checked: [app-store-and-ipc-feasibility.md](app-store-and-ipc-feasibility.md).
+Since this inspection the feasibility document was brought up to date: section
+7 now records the now-playing decision and the app group at signing time,
+section 8 covers the privacy manifest per edition, section 9 covers guideline
+2.5.1, and section 10 the SDK version. The table below is what was found
+before that update.
 
 | Section | Statement | Status now |
 |---|---|---|
@@ -216,8 +286,8 @@ App Store Connect:
    `dev.fnsh.notchako`, that the mirror, calendar, music controls and live audio
    bars work, and that macOS asks for no permission the released version does
    not ask for.
-3. For the variant with companions, only after findings 1 to 4 are fixed and the
-   owner decides to submit: sign it with the distribution certificate and the
+3. For the variant with companions (findings 1 to 4 are now fixed), only when
+   the owner decides to submit: sign it with the distribution certificate and the
    application group, install a Developer ID signed and notarized Browser Live
    Audio, and confirm that the two connect with no system prompt about the
    group container. Repeat with the host installed from TestFlight: the

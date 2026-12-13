@@ -76,13 +76,18 @@ that app.
   Browser Live Audio from Applications) and click **Allow Audio Capture**. The
   first time the bars start after that, macOS asks whether Browser Live Audio
   may record system audio.
-- **NotchWho:** turning it on starts nothing. To set up or try a face check,
-  open **NotchWho** from Applications and use its window. In this version,
-  Notchako's Extensions page has no Test or Set Up button for NotchWho, and a
-  check started from NotchWho's own window is not shown in Notchako's notch.
-  When NotchWho has reported that it has not asked for the camera yet, the
-  Extensions page shows **Allow Camera…**; clicking it lets NotchWho ask macOS
-  for the camera.
+- **NotchWho:** turning it on starts nothing. NotchWho's card on the
+  Extensions page has the buttons you need:
+  - **Allow Camera…** appears while NotchWho has not asked for the camera yet;
+    clicking it lets NotchWho ask macOS for the camera.
+  - **Set Up…** (or **Open NotchWho…** once a profile exists) opens NotchWho's
+    own window, where you set up a face profile.
+  - **Test** runs a face check and shows the mascot in the notch; **Stop** ends
+    it.
+
+  A check started from NotchWho's own window, when you opened NotchWho from
+  Applications yourself, is not shown in Notchako's notch. Use **Test** to see
+  it there.
 
 A switch that is new to you starts off. Notchako never turns a companion on by
 itself, even when it finds one installed.

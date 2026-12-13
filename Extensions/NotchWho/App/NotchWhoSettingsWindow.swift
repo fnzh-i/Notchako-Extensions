@@ -203,7 +203,7 @@ private struct NotchakoSection: View {
         } header: {
             Text("Notchako")
         } footer: {
-            Text("While Notchako runs, the notch shows the recognition animation during a check. Notchako only learns the phase of a check, never an image or a face profile.")
+            Text("A check started from Notchako's Extensions page shows the recognition animation in the notch. Notchako only learns the phase of a check, never an image or a face profile.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

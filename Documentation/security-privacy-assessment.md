@@ -24,13 +24,14 @@ Root, kernel and physical attackers are out of scope.
 No blocker was found. The trust design holds up: both sides check the peer's
 code signature from the kernel's audit token before any byte is read. Release
 builds have exactly one trust policy (same team, allow-listed identifier,
-Apple-anchored requirement). The development policy and the
+Apple-anchored requirement; since the fixes also the hardened runtime and no
+`get-task-allow`). The development policy and the
 `NOTCHAKO_EXTENSION_IPC_DIR` override are absent from every release binary
 checked. Nothing biometric, no audio and no credential can cross to the host.
 
 The two medium findings are about Browser Live Audio's MediaRemote adapter,
 which runs inside Apple's `/usr/bin/perl`. The new bundle verdict cache makes one
-of them easier to exploit.
+of them easier to exploit. Both are now fixed (see the status table below).
 
 | Severity | Count |
 |---|---|
@@ -39,6 +40,29 @@ of them easier to exploit.
 | Medium | 2 |
 | Low | 10 |
 | Info | 6 |
+
+### Status after the fixes (13 December 2026)
+
+Each finding below now has a **Status** line. In short:
+
+| Finding | Status |
+|---|---|
+| M1 adapter environment and unchecked code | Fixed |
+| M2 verdict cache misses resource changes | Fixed, with a 10-minute limit for edits that keep size and identity |
+| L1 release requirement | Partly fixed: hardened runtime required, `get-task-allow` refused; Apple Development certificates still accepted |
+| L2 socket squatting | Fixed |
+| L3 single-instance race | Fixed |
+| L4 schema failures not counted | Fixed |
+| L5 unlimited activities | Fixed |
+| L6 development paths in release | Fixed |
+| L7 login keychain fallback | Not fixed in code; documented as a known limitation |
+| L8 release from any tag | Partly fixed: the `release` environment is in the workflows; the GitHub settings and action pinning are left to the owner |
+| L9 artwork decoding in the host | Not fixed |
+| L10 consent as a preference | Not fixed |
+| I1 to I6 | I5 resolved (folders deleted); I1, I2, I3, I4, I6 unchanged |
+
+The tests named in the status lines all passed in the final run
+([test-results.md](test-results.md)).
 
 ## Findings
 
@@ -52,6 +76,7 @@ of them easier to exploit.
   2. Before starting the adapter, check the app's own bundle with `SecStaticCodeCheckValidity` and `kSecCSCheckNestedCode | kSecCSStrictValidate` against its designated requirement, or check the framework's signature against the same team, and compare the script with a hash built into the binary.
   3. Refuse to run the adapter when the check fails.
 - Note: the old in-process adapter in the GitHub build of Notchako had the same weakness. The permission involved is now the companion's.
+- **Status: fixed.** The adapter process gets only `PATH=/usr/bin:/bin`; nothing is inherited (`AdapterLaunch.minimalEnvironment`). Before every start of the adapter, Browser Live Audio checks its own bundle with `SecStaticCodeCheckValidity` (nested code, strict, all architectures; `BrowserIntegration/AdapterIntegrity.swift`). A changed signed bundle is refused, in debug builds too; the card then shows an error (`nowPlayingUntrusted`) and no adapter runs. Tested: the real wrapper runs `/usr/bin/env` with `PERL5LIB`, `PERL5OPT`, `PERLLIB` and `DYLD_*` set in the test process, and only `PATH` arrives; refusal tests; on a release build, an edited adapter script gave `-67054` and an edited framework binary `-67010`. Not yet tried on a Developer ID build. The GitHub build of Notchako still has the old weakness.
 
 ### M2. The bundle verdict cache does not notice changes to sealed resources or nested code (medium)
 
@@ -63,48 +88,56 @@ of them easier to exploit.
   - Stamp `Contents/Resources` and `Contents/Frameworks` recursively.
   - At least, give each stored verdict a time limit, for example 10 minutes.
   - Also do M1's self-check in Browser Live Audio itself.
+- **Status: fixed.** Stored verdicts expire after 10 minutes (`ExtensionBundleVerdictCache.defaultMaximumAge = 600`). The fingerprint now includes a SHA-256 of `Info.plist` and `_CodeSignature/CodeResources`, so any re-signing changes it, and it no longer reads file dates. M1's self-check is in place too. Tested: `testAVerdictExpiresAfterItsMaximumAge` (reused at 599 s, full check at 600 s), `testAnExpiredVerdictNoLongerHidesAFailingCheck`, `testAnInPlaceEditOfTheSealedFilesIsCheckedAgain`. Left: an in-place edit that keeps the identity and size of every fingerprinted file is seen only when the verdict expires.
 
 ### L1. The release requirement accepts development-signed peers and does not require the hardened runtime (low)
 
 - Where: `ExtensionSecurityValidator.swift` lines 83–92 (the third alternative accepts any Apple Worldwide Developer Relations leaf of the team, Apple Development certificates included) and lines 130–144 (no check of the peer's code-signing flags).
 - Scenario: a build of `dev.fnsh.notchwho`, `dev.fnsh.notchako.audio` or `dev.fnsh.notchako` exists on the Mac. It is signed with the team's Apple Development certificate (an Xcode run with automatic signing), or it is team-signed without `--options runtime`. A local program starts that build with `DYLD_INSERT_LIBRARIES`, or attaches to it through `get-task-allow`, and can then pose as the companion or the host. Posing as the host lets it start a NotchWho test (the camera turns on) and receive Browser Live Audio's track data. `Distribution/verify-extension.sh` refuses such builds for anything packaged here, so the risk only applies to builds made outside the scripts.
 - Fix: in the release policy, require `kSecCodeSignatureRuntime` in the peer's `kSecCodeInfoFlags`. Also refuse peers whose entitlements contain `com.apple.security.get-task-allow`. Consider dropping the development-certificate alternative from release builds.
+- **Status: partly fixed.** The release policy now refuses a peer or bundle without the hardened runtime (`untrusted.hardenedRuntimeMissing`) or with `get-task-allow` (`untrusted.debuggable`). Tested: `testReleasePolicyNeedsTheHardenedRuntimeAndNoDebugging`, `testReleaseValidatorRefusesADebuggablePeerAndBundle`, and `testRealInspectorReadsTheHardenedRuntimeAndGetTaskAllow` on three ad-hoc signed copies of `/usr/bin/true`. Not changed: Apple Development certificates are still accepted (such builds normally carry `get-task-allow` and are now refused for that). Every release build of the host and the companions must keep `--options runtime`; the scripts do.
 
 ### L2. A local program can take the socket path and stop a companion from running (low)
 
 - Where: `ExtensionSocket.swift` lines 470–485 (`clearStaleSocket` reports `alreadyListening` for any live listener) and `ExtensionHostSession.swift` lines 159–160 (an `.untrusted` peer at the socket records no failure).
 - Scenario: a local program listens on `<group container>/ipc/la.sock`. When Browser Live Audio starts, it finds a live socket, believes another copy is running and quits. Notchako connects, the peer check fails and the connection closes. The Extensions page shows no specific reason. A symlink or plain file at the socket path also stops the companion from listening (`pathOccupied`). This is denial of service only: no data is exchanged with the untrusted listener.
 - Fix: in `clearStaleSocket`, check the probed listener's audit token against the companion's own identity, and remove the path only when the listener is untrusted. In the host, record `.untrusted` from a live peer as an error ("Something other than <name> is answering on its socket").
+- **Status: fixed.** A companion that finds an untrusted listener on its socket path reports `socketOccupiedByUntrustedProcess` instead of quitting as a second copy. The host records an untrusted peer as an error (`untrusted.unexpectedPeer`), and the card says "Another app is using <name>'s connection. Quit that app, or reinstall <name>." Tested: `testAnUntrustedListenerIsReportedNotTakenForAnotherCopy`, `testTheServerChecksWhoIsOnItsSocket`, `testAnUntrustedProcessOnTheSocketIsAVisibleFailure`; in Notchako `untrustedSocketPeerIsShownAsAnotherApp` and `anotherAppOnTheSocketIsShownOnTheCard`.
 
 ### L3. The single-instance lock can be lost when two copies start at once (low)
 
 - Where: `ExtensionSocket.swift` lines 406–418. The listener binds, then calls `chmod`, `lstat` and only then `listen`.
 - Scenario (from reading the code): copy A has bound but not yet called `listen`. Copy B probes the socket, gets `ECONNREFUSED`, unlinks A's socket file and binds its own. Both copies run. A listens on a socket file that no longer exists and quits after its idle delay. There is no security impact beyond a short duplicate process.
 - Fix: take an `flock` on a lock file next to the socket before clearing or binding.
+- **Status: fixed.** Each listener takes an `flock` on `<ipc>/<socketName>.lock` (`0600`, no symlinks followed) before probing, clearing or binding, and holds it until it closes. The `.lock` file stays in the folder after the companion quits. Tested: `SingleInstanceTests.testListenersRacingInOneProcessLeaveExactlyOneOwner` (40 rounds of 8 listeners); it failed on the old code and passes now. A same-user program that holds the lock without listening makes a new copy wait 2 s and quit (denial of service only).
 
 ### L4. The host never counts invalid contract messages, unlike what architecture section 5.4 says (low)
 
 - Where: Notchako `Sources/Notchako/ExtensionHost/ExtensionHost.swift` lines 246 and 249; `LiveAudio/LiveAudioExtensionClient.swift` lines 116, 125 and 132; `NotchWho/NotchWhoExtensionClient.swift` lines 45 and 59. Each uses `try? event.decode(...)` and never calls `reportSchemaFailure`. Only status reports are counted (kit `ExtensionHostSession.swift` line 212).
 - Scenario: a faulty or compromised companion keeps sending invalid `audio.nowPlaying` or activity messages. The host drops each one but never closes the connection, although the documented rule is three failures per connection.
 - Fix: decode through `ExtensionHostConnection.decode(_:as:)`, which counts failures, or call `backend`'s connection `reportSchemaFailure()` on each failed decode.
+- **Status: fixed.** The kit has `ExtensionHostSession.decode(_:as:)` and `reportSchemaFailure()`; every host call site now decodes through `ExtensionChannel.decode(_:as:)`, which counts failures against the live connection. Tested: `testDecodeCountsSchemaFailuresAgainstTheLiveConnection`; in Notchako `ExtensionSchemaTests`, including a real socket where three bad bodies end the connection and the card shows that the companion misbehaved.
 
 ### L5. A companion can hold any number of activities (low)
 
 - Where: Notchako `Sources/Notchako/ExtensionHost/ActivityCoordinator/ExtensionActivityCoordinator.swift` lines 118–121. New activities are appended without a per-owner limit. Browser Live Audio's policy has no maximum lifetime (`maximumTimeToLive: nil`, line 18).
 - Scenario: a compromised Browser Live Audio sends visualization requests with new identifiers and no lifetime. The host's activity list grows for as long as the connection lasts, and each change re-sorts the list and re-renders.
 - Fix: limit each owner to a small number of live activities, for example 4, and refuse more with a new refusal reason. Give the visualization policy a maximum lifetime; Browser Live Audio renews its activity every 20 s already.
+- **Status: fixed.** At most 4 activities per owner (`maximumActivitiesPerOwner`, refusal `.tooMany`); Browser Live Audio's visualization lives at most 60 s without renewal (it asks for 30 s and renews every 20 s). Tested: `oneOwnerHoldsAtMostFourActivities`, `barsCannotOutliveTheirRenewals`.
 
 ### L6. Development fallback paths for the adapter are compiled into release builds (low)
 
 - Where: `Extensions/BrowserLiveAudio/BrowserIntegration/AdapterResources.swift` lines 22–46. Checked: `strings -a` on a release build of Browser Live Audio shows `Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl` and `build/MediaRemoteAdapter.framework`.
 - Scenario: if the bundled script or framework is missing, the app searches up to six parent folders of its executable. For an app in `~/Downloads/x/`, those folders are writable by any local program, so a planted script and framework would be run by perl (see M1).
 - Fix: wrap the folder search in `#if DEBUG`. Release builds use only the copies inside the bundle.
+- **Status: fixed.** The `Vendor/` and `build/` lookups are compiled in debug builds only. Checked with `strings -a` on the release binary: `Vendor/mediaremote-adapter` 0, `build/MediaRemoteAdapter.framework` 0 (the debug binary has the first one, as a control). `Distribution/verify-extension.sh` now refuses any app that contains these development-only strings.
 
 ### L7. NotchWho's vault key falls back to the login keychain in Developer ID builds (low)
 
 - Where: `Extensions/NotchWho/Security/BiometricVault.swift` lines 234–296. The companion's entitlements (`Resources/NotchWho.entitlements`, and the app group added at signing) have no `keychain-access-groups`, so a Developer ID build always gets `errSecMissingEntitlement` and stores the key in the file-based login keychain.
 - Effect: the key is then not `WhenUnlockedThisDeviceOnly`. It follows the login keychain's lock state and its backups. The sealed profile is excluded from backups, so a restored backup holds the key without the template. The profile stays encrypted at rest. The user-facing text and `Extensions/NotchWho/Documentation/security.md` describe the stricter keychain.
 - Fix: either ship with a provisioning profile that grants the data protection keychain, or change the documentation and the privacy text to describe the login keychain fallback.
+- **Status: not fixed in code.** The fallback is now stated in `Extensions/NotchWho/known-limitations.md`, which goes into the release notes. Which keychain a Developer ID build really uses must be checked on a signed build.
 
 ### L8. Release workflows can sign from any tagged commit (low)
 
@@ -112,18 +145,21 @@ of them easier to exploit.
 - Checked and fine: pull requests run only the `test` job. They get `contents: read` and no secrets, and use `pull_request`, not `pull_request_target`. Inputs reach shell steps through `env:`, never through inline `${{ }}`. The tag must equal the manifest version. Secrets are masked, the certificate is decoded under `umask 077`, and the temporary keychain is always deleted. The release is created as a draft, so publishing needs a person.
 - Scenario: anyone with push access can push a `notchwho-v*` tag on a commit whose workflow or scripts were changed on a side branch. The release job then runs that code with the Developer ID certificate and notary key in its environment.
 - Fix: put the signing and notary secrets in a GitHub environment with required reviewers, and use it in the `release` job. Protect `*-v*` tags. Pin third-party actions to commit hashes instead of `@v4`.
+- **Status: partly fixed.** The release jobs of `notchwho.yml` and `browser-live-audio.yml` now run in the `release` environment, so a pushed tag waits for that environment's approval. `test_layout.py` requires the environment on every job that reads secrets or runs `gh release`. Left to the owner: creating the environment with reviewers and tag rules on GitHub, moving the secrets into it, tag protection, and pinning the actions by commit (this needs network access; a comment in each workflow says so). See [release.md](release.md).
 
 ### L9. The host decodes companion artwork with `NSImage(data:)` in any format (low)
 
 - Where: Notchako `Sources/Notchako/NowPlaying.swift` line 169. The bytes come from `audio.artwork`, which is size-capped (160,000 bytes), but the format is not checked.
 - Browser Live Audio decodes the untrusted original and re-encodes it as JPEG with ImageIO (`ArtworkEncoder.swift`), which is a good boundary. However, a compromised companion could send any image format, or a PDF, to the host's image decoders.
 - Fix: in the host, accept only data that starts with the JPEG or PNG signature. Decode it with `CGImageSourceCreateThumbnailAtIndex` and a maximum pixel size, as the companion does.
+- **Status: not fixed.** The artwork decoding in `NowPlaying.swift` is shared with the App Store edition as shipped and the GitHub build, which must not change. In the App Store edition with companions the companion's artwork can no longer reach the host at all (now playing comes from Apple Events there). Direct still takes companion artwork.
 
 ### L10. Browser Live Audio's capture consent is a plain preference (low)
 
 - Where: `Extensions/BrowserLiveAudio/Service/LiveAudioService.swift` lines 238–247 (`settings.hasCaptureConsent`).
 - Scenario: the user once allowed capture and macOS granted the permission, then the user withdrew consent inside the companion. A local program runs `defaults write` on the companion's domain to set consent again. Capture then starts the next time Notchako wants live bars, with no click.
 - Fix: accept that the macOS permission is the real gate and say so in the documentation, or keep the consent flag in the companion's keychain item instead of its preferences.
+- **Status: not fixed.** The macOS system audio permission remains the real gate.
 
 ### I1. The SDK revision is not pinned for signed host builds (info)
 
@@ -143,7 +179,7 @@ NotchWho reads models and their SHA-256 values from the same user-writable folde
 
 ### I5. Build folders exist in both repositories (info)
 
-There is a `.build` folder in both repositories, dated 12 and 13 December, before this review. Both are ignored by git. Delete them before archiving either repository.
+There is a `.build` folder in both repositories, dated 12 and 13 December, before this review. Both are ignored by git. Delete them before archiving either repository. **Status: resolved;** both folders were deleted.
 
 ### I6. The audio-input entitlement may be broader than needed (info)
 
@@ -190,7 +226,7 @@ Browser Live Audio carries `com.apple.security.device.audio-input`, as the old A
 | Product | Entitlements |
 |---|---|
 | Notchako Direct (`Configuration/Direct.entitlements`) | camera, apple-events; the app group is added when signing with a Developer ID |
-| Notchako App Store with companions (`Configuration/AppStore-Companions.entitlements`) | sandbox, camera, calendars, user-selected read-only, app-scoped bookmarks, network client, apple-events and a temporary exception for Music and Spotify; no audio-input; the app group is added at submission |
+| Notchako App Store with companions (`Configuration/AppStore-Companions.entitlements`) | sandbox, camera, calendars, user-selected read-only, app-scoped bookmarks, network client, apple-events and a temporary exception for Music and Spotify; no audio-input; the app group is added by `scripts/appstore-companions.sh` when it signs with a team certificate |
 | NotchWho (built ad-hoc with a placeholder team) | camera, app group `<team>.dev.fnsh.notchako`; flags `adhoc,runtime` |
 | Browser Live Audio (same) | audio-input, app group; flags `adhoc,runtime`; nested framework also `runtime` |
 
@@ -201,6 +237,10 @@ Browser Live Audio carries `com.apple.security.device.audio-input`, as the old A
 - No workflow publishes a release. A tag creates a draft only when both signing and notary secrets exist.
 
 ## Checks run
+
+These checks were run for the review, before the fixes. The checks behind each
+fix are in its status line, and the final test results in
+[test-results.md](test-results.md).
 
 | Check | Result |
 |---|---|

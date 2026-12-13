@@ -41,7 +41,8 @@ It asks for an app-specific password and keeps it in your login keychain.
 
 ## GitHub secrets
 
-The release jobs in `.github/workflows/` read these repository secrets. When the
+The release jobs in `.github/workflows/` read these secrets from the GitHub
+`release` environment (not repository secrets; see `Documentation/release.md`). When the
 signing or notary secrets are missing, the jobs still build and test, but skip
 signing, notarization and the draft release.
 

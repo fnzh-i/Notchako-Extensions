@@ -45,8 +45,8 @@ click something that needs it.
 
 | Extension | Permission | When it is asked | Where to change it later |
 | --- | --- | --- | --- |
-| NotchWho | Camera | The first time you set up or test a face check, from NotchWho's window | System Settings > Privacy & Security > Camera |
-| Browser Live Audio | System audio recording | The first time live bars are turned on | System Settings > Privacy & Security > Screen & System Audio Recording |
+| NotchWho | Camera | When you click **Allow Camera…** on its card in the Extensions page, or the first time you set up a face check in NotchWho's window | System Settings > Privacy & Security > Camera |
+| Browser Live Audio | System audio recording | The first time live bars start after you clicked **Allow Audio Capture** in its window (the card's **Allow Audio…** button opens it) | System Settings > Privacy & Security > Screen & System Audio Recording |
 
 What stays on your Mac:
 

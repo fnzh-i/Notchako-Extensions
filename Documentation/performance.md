@@ -17,6 +17,20 @@ Rules used on this page:
 
 `<scratch>` below is a build folder outside both repositories.
 
+Changes made after these measurements (sizes and library counts below were
+not measured again):
+
+- The kit now hashes two files of each companion bundle with SHA-256 from
+  CryptoKit, so both extension-host editions (Direct and App Store with
+  companions) link CryptoKit again. The App Store edition as shipped and the
+  GitHub build do not.
+- `scripts/appstore-companions.sh` now strips the executable with `strip -x`
+  before signing, as `scripts/direct.sh` does. Result: arm64 release
+  executable 2,550,608 bytes after the strip.
+- The harness logs now carry a time stamp on every line (section 7).
+- In the App Store edition with companions, Notchako no longer asks Browser
+  Live Audio for now playing, only for audio levels (section 9).
+
 ## 1. Conditions
 
 | Item | Value |
@@ -37,7 +51,7 @@ slice alone (`lipo -thin arm64`).
 |---|---|---|---|---|---|---|---|
 | GitHub build (no variable) | 8,577,928 | 8,570,552 | 3,125,184 | 3,125,200 | 1,568,712 | 1,568,720 | Unchanged within 16 bytes after stripping. |
 | App Store (as shipped) | 8,488,696 | 8,465,704 | 3,057,664 | 3,057,664 | 1,533,952 | 1,533,960 | Stripped size identical. No extension code. |
-| App Store with companions | (did not exist) | 12,575,336 | (did not exist) | 5,063,920 | (did not exist) | 2,524,408 | +65.6 % stripped compared with the App Store edition after the change. |
+| App Store with companions | (did not exist) | 12,575,336 | (did not exist) | 5,063,920 | (did not exist) | 2,524,408 | +65.6 % stripped compared with the App Store edition after the change. At the time, `scripts/appstore-companions.sh` shipped the executable unstripped; it now strips it. |
 | Direct | 13,002,712 | 13,512,488 | 4,936,416 | 5,347,040 | 2,462,424 | 2,660,064 | +3.9 % raw, +8.3 % stripped, although the NotchWho engine left the binary. |
 
 Commands: `stat -f %z`, `strip -x`, `lipo -thin arm64` on copies of
@@ -89,8 +103,10 @@ Command: `otool -L -arch arm64`.
 | App Store with companions | – | 42 entries | compared with App Store: no Accelerate, CoreAudio, libswiftAccelerate; adds Security, libswiftDarwin, libswift_errno |
 | Direct | 52 entries | 42 entries | gone: Vision, CoreML, CoreImage, CoreMedia, CoreVideo, CryptoKit, LocalAuthentication, Accelerate, CoreAudio, libswiftAccelerate, libswiftCompression, libswiftCoreMedia; added: libswiftDarwin, libswift_errno |
 
-No edition of the host links Vision, Core ML, LocalAuthentication or CryptoKit
-any more. The extension-host editions have no audio tap (`nm -arch arm64`:
+No edition of the host links Vision, Core ML or LocalAuthentication any more.
+At the time of this table no edition linked CryptoKit either. Since then the
+kit uses CryptoKit for SHA-256, so the two extension-host editions link it
+again (see the note at the top); the counts above were not measured again. The extension-host editions have no audio tap (`nm -arch arm64`:
 0 symbols named `AudioHardwareCreateProcessTap`; the App Store edition has 1).
 
 ## 4. Companion size
@@ -218,9 +234,11 @@ The launch times include polling for the socket every 5 ms.
 | Direct | 13 tests passed | 51.3 s |
 | App Store with companions | 9 tests passed (second attempt; the first stopped while building because the disk was full) | 36.6 s |
 
-The harness logs written by the suite carry no time stamps, so the time from
-launch to handshake cannot be read from them; section 7's table above is the
-measurement of that.
+When this was measured, the harness logs carried no time stamps, so section 7's
+table above is the measurement of the time from launch to handshake. Every
+harness line now ends with ` t=<UTC time with milliseconds>`, so later runs can
+read it from the logs: the `host-connected` time minus the `launched` time. The
+latest suite results are in [test-results.md](test-results.md).
 
 ## 8. Targets from the brief (section 21)
 
@@ -270,8 +288,9 @@ no music playing, pointer away from the notch, notch closed.
 3. Cases, for each edition with an extension host:
    - no companion installed;
    - Browser Live Audio installed and turned on, Now Playing shown, nothing
-     playing (it stays running while it is turned on and Now Playing is
-     shown);
+     playing (in Direct it stays running while it is turned on and Now Playing
+     is shown; in the App Store edition with companions it runs only while the
+     live bars want audio levels);
    - the same with music playing and the bars on screen (add host + companion
      + adapter together);
    - NotchWho installed and turned on, idle (it should not be running);

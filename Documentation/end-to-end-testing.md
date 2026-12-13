@@ -49,9 +49,15 @@ NOTCHAKO_BUILD_ROOT=<folder> Distribution/e2e.sh      # build under <folder>/e2e
   - the App Store edition with companions
     (`NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1`).
 - Notchako is built against this repository's kit (`NOTCHAKO_EXTENSIONKIT_PATH`).
+- Each run gets its own work folder, `<build>/work/run-<date>-<pid>/`, and
+  every harness it starts runs from there.
 - It prints one summary line per edition and run, writes each run's log to
   `<build>/<edition>-<run>.log`, and fails when a test fails or a harness
-  process is still running afterwards.
+  process started from this run's folder is still running afterwards.
+  `Distribution/harness-processes.sh <folder>` makes that check: it lists only
+  harness processes whose executable path starts in that folder, so a harness
+  from another run, or another program that merely mentions a harness in its
+  arguments, is never counted.
 
 To run the suites by hand, point the tests at a folder holding both
 executables and both manifest copies:
@@ -101,7 +107,7 @@ signature).
 | Nothing installed: nothing is launched, no socket folder appears, every extension reads Not installed. | `withNothingInstalledNothingStarts` | both |
 | NotchWho: turning it on starts nothing; a test click starts the companion in the background, the handshake completes, the scripted phases arrive in order (initializing, searching, face detected, verifying, recognized, idle), the recognition activity is on screen for the whole session and then ends, the phases map to the mascot expressions (sleepy, searching, attentive, thinking, recognized, hidden), and after the grace period the companion hears goodbye and quits on its idle delay. | `notchWhoTestRunsThroughTheCompanion` | Direct |
 | NotchWho ignores a test until the camera was asked for; the permission click reaches the companion, which asks (a fake that agrees), and a test then runs. | `notchWhoAsksForTheCameraOnlyAfterAClick` | Direct |
-| Browser Live Audio: turning it on starts nothing; asking for levels and now playing starts it, level frames make the bars live, the made-up track arrives, the visualization activity reaches the coordinator, the state is Active; when nothing wants it any more it quits on its idle delay. | `liveAudioLevelsNowPlayingAndBars` | both |
+| Browser Live Audio: turning it on starts nothing; asking for levels (and, in Direct, now playing) starts it, level frames make the bars live, the visualization activity reaches the coordinator, the state is Active; when nothing wants it any more it quits on its idle delay. In Direct the made-up track arrives; in the App Store edition with companions no now playing reaches Notchako from the companion. | `liveAudioLevelsNowPlayingAndBars` | both |
 | Sleep: the companion is suspended, its activity and live levels go; wake resumes the same process and everything comes back. | `sleepSuspendsAndWakeResumes` | both |
 | The user quits the companion (`SIGTERM`, the harness's Quit): goodbye `shutdown`, shown as stopped by the user, not started again on its own; turning it off and on starts it again. | `companionQuitByTheUserIsNotStartedAgainUntilTheUserActs` | both |
 | The companion is killed (`SIGKILL`): the host announces the end, reports the connection as lost with an error, removes the activity and levels, and, because it is still wanted, starts and reconnects it. | `killedCompanionIsNoticedAndStartedAgainWhileWanted` | both |
@@ -162,18 +168,22 @@ after a goodbye for quitting or turning off, and otherwise after the idle delay.
 the service stops, a connected host hears goodbye `shutdown`, and the socket
 file is removed.
 
-Each prints one line per event on standard error, `<tool> <event> [key=value…]`:
+Each prints one line per event on standard error,
+`<tool> <event> [key=value…] t=<time>`. The time is UTC with milliseconds
+(ISO 8601), so lines from the host test and both harnesses can be compared. The
+time from launch to handshake is the `host-connected` time minus the `launched`
+time.
 
 ```
-notchwho-harness launched pid=… mode=background idle-delay=2.0
-notchwho-harness listening socket=…/ipc/nw.sock
-notchwho-harness host-connected
-notchwho-harness test-started
-notchwho-harness phase name=initializing
+notchwho-harness launched pid=… mode=background idle-delay=2.0 t=2026-12-13T10:39:33.627Z
+notchwho-harness listening socket=…/ipc/nw.sock t=…
+notchwho-harness host-connected t=…
+notchwho-harness test-started t=…
+notchwho-harness phase name=initializing t=…
 …
-notchwho-harness host-gone
-notchwho-harness quit-requested
-notchwho-harness exit status=0 reason=quit
+notchwho-harness host-gone t=…
+notchwho-harness quit-requested t=…
+notchwho-harness exit status=0 reason=quit t=…
 ```
 
 Other events: `suspended`, `resumed`, `host-camera busy=…`, `camera-requested`,
@@ -189,7 +199,7 @@ Other events: `suspended`, `resumed`, `host-camera busy=…`, `camera-requested`
 | 4 | Listening failed for another reason (manifest, socket folder). |
 
 The harness package has its own unit tests (arguments, phase names, the
-scripted engine, the camera fake, the idle delay):
+scripted engine, the camera fake, the idle delay, the log time stamps):
 
 ```sh
 cd Tools/CompanionHarness
@@ -203,15 +213,21 @@ swift test --skip-build --scratch-path <same folder>
   container and the release policy need signed builds of both sides.
 - The companions' app layers (windows, menus, Launch Services URLs, sleep
   observers, the capture indicator) are not part of the harnesses.
-- `NotchWhoService` has no setting for its idle delay. The NotchWho harness
-  shortens it through the clock it gives the service, by recognising a wait of
-  exactly `NotchWhoService.idleQuitDelay`.
+- Browser Live Audio's now-playing adapter is not started by the harness, so
+  the adapter's own signature check runs only in the companion's unit tests.
 - The tests run sequentially. One full run of both editions takes about a
   minute and a half once everything is built.
 
 ## Results
 
-Recorded on 13 December 2026, on this Mac, with the commands above:
+The latest results of every suite are in [test-results.md](test-results.md).
+Final run, 13 December 2026: `Distribution/e2e.sh` (both editions, once):
+Direct 13 tests passed in 49.3 s, App Store with companions 9 tests passed in
+27.8 s; harness package 15 tests in 5 suites passed; no harness process and no
+socket file left.
+
+First recorded on 13 December 2026, on this Mac, with the commands above,
+when the suite was written:
 
 - Harness package: debug build with tests, no warnings; 13 unit tests in 4 suites passed.
 - `Distribution/e2e.sh` (both editions, once): Direct 13 tests passed (the protocol
@@ -220,8 +236,9 @@ Recorded on 13 December 2026, on this Mac, with the commands above:
   seconds; App Store with companions 38, 21 and 26 seconds.
 - `NOTCHAKO_EDITION=direct swift test --filter ExtensionEndToEnd` without
   `NOTCHAKO_E2E_HARNESS_DIR`: the suite and its 13 tests were reported as skipped.
-- After the runs no harness process was running (`pgrep`) and no socket file or
-  short link was left.
+- After the runs no harness process was running (checked then with `pgrep`;
+  the script now uses `Distribution/harness-processes.sh`) and no socket file
+  or short link was left.
 - Two earlier runs, while the tests were being written, failed. One was a test
   that sampled the page state by polling and missed the brief Disconnected state
   before the reconnect; it now listens to the backend's reports instead. In the

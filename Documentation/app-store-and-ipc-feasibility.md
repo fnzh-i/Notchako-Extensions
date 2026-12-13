@@ -219,11 +219,15 @@ be described in the review notes (2.3.1(a)).
 App Store inspection found `sdk 15.0` in `LC_BUILD_VERSION` of every build,
 including the shipped one, although a newer SDK was used. The cause is how
 Swift Package Manager hands the SDK to the linker (as `--sysroot`, from which
-the linker does not read the SDK version). `scripts/direct.sh` and
-`scripts/appstore-companions.sh` now pass the SDK as `-isysroot` to the link
-step, which records the real SDK version and keeps the minimum macOS version at
-15.0. `scripts/appstore.sh` is unchanged and still records `sdk 15.0`; the same
-two flags would fix it. Whether App Store upload validation looks at this value
-is to confirm at the next upload. A newer recorded SDK can change system
-behaviour that depends on the SDK an app was built with, so the look of the app
-is to be compared before such a build is shipped.
+the linker does not read the SDK version).
+
+Passing the SDK once more as `-isysroot` to the link step records the real SDK
+version and keeps the minimum macOS version at 15.0. This was tried in
+`scripts/direct.sh` and `scripts/appstore-companions.sh` and then taken out
+again, by the owner's decision: a newer recorded SDK can change system
+behaviour that depends on the SDK an app was built with, and so the look of
+the app. Every script, `scripts/appstore.sh` included, keeps recording
+`sdk 15.0`, as the shipped app does. Notchako's `Distribution/README.md`
+("SDK version in the executable") shows the flags, to be added to all scripts
+at once if ever needed. Whether App Store upload validation looks at this
+value is to confirm at the next upload.

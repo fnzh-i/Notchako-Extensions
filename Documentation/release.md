@@ -35,7 +35,7 @@ Never publish a release without authorization. The workflows only ever create
 - Release notes made from `Distribution/release-notes-template.md` by
   `Distribution/release-notes.sh`: install steps, minimum macOS (from
   `Info.plist`), required Notchako version (from the manifest's
-  `minimumHostVersion`), permissions, the checksum, licence notices (from this
+  `minimumHostVersion`; the script stops when it is missing), permissions, the checksum, licence notices (from this
   extension's section of `THIRD_PARTY_NOTICES.md`) and known limitations (from
   `Extensions/<Name>/known-limitations.md` when it exists; experimental
   extensions are marked as such).
@@ -47,8 +47,11 @@ Before tagging:
 1. The extension's tests pass: `swift test --package-path Extensions/<Name>`.
 2. `python3 Distribution/test_layout.py` passes.
 3. Version raised in `manifest.json` and `Info.plist`; `CFBundleVersion` raised.
-4. If it needs a newer Notchako, `minimumHostVersion` is set in the manifest, and
-   that Notchako is released or about to be.
+4. `minimumHostVersion` in the manifest names the oldest Notchako it works
+   with, and that Notchako is released or about to be. Both manifests say
+   `1.0.0` today. That is Notchako's current version, used as a placeholder:
+   before the first release, set it to the first Notchako Direct version that
+   has the Extensions page.
 5. `Extensions/<Name>/known-limitations.md` and `THIRD_PARTY_NOTICES.md` are current.
 6. No model weights, certificates or keys in the commit.
 7. A local signed build verifies (below), and the app works with a signed
@@ -72,6 +75,35 @@ When the signing or notary secrets are missing, the release job still builds an
 ad-hoc app and uploads the disk image as an artifact for inspection, and skips
 notarization and the draft release. Secrets are listed in
 [Configuration/README.md](../Configuration/README.md).
+
+## The GitHub `release` environment
+
+The `release` jobs of `notchwho.yml` and `browser-live-audio.yml` run in a
+GitHub environment named `release`. A pushed tag therefore waits until a
+reviewer approves the job, and only then can the job read the signing and
+notary secrets. Pull requests run only the `test` job, which has no secrets.
+`python3 Distribution/test_layout.py` fails if a job that reads secrets or runs
+`gh release` has no `environment: release`.
+
+Set it up once, on GitHub, before the first tag:
+
+1. **Settings > Environments > New environment**, name `release`.
+2. **Deployment protection rules**: add the required reviewers.
+3. **Deployment branches and tags**: choose **Selected branches and tags** and
+   add the tag rules `notchwho-v*` and `browser-live-audio-v*`.
+4. **Environment secrets**: add `DEVELOPER_ID_CERTIFICATE_P12`,
+   `DEVELOPER_ID_CERTIFICATE_PASSWORD`, `SIGN_IDENTITY`, `TEAM_ID`,
+   `NOTARY_API_KEY_ID`, `NOTARY_API_ISSUER_ID` and `NOTARY_API_KEY` here, not as
+   repository secrets.
+5. **Settings > Rules > Rulesets**: add a tag ruleset for `notchwho-v*`,
+   `browser-live-audio-v*` and `extensionkit-v*` so only maintainers can create,
+   move or delete those tags.
+
+The workflows still reference `actions/checkout@v4` and
+`actions/upload-artifact@v4` by tag. Before the first release, replace each with
+its full commit hash and keep the tag as a comment, for example
+`actions/checkout@<40-character commit> # v4.x.y`. `test_layout.py` accepts
+either form.
 
 ## Releasing by hand
 
@@ -139,11 +171,28 @@ as a real one, ad-hoc signed:
 - `python3 Distribution/test_layout.py` passed, with the checks that need the
   companions' app files skipped until those files exist.
 
+Later, with the real companions:
+
+- `Distribution/build-extension.sh BrowserLiveAudio --native` and
+  `NotchWho --native`, on a copy of this repository: both built, ad-hoc signed
+  and verified. With a placeholder `TEAM_ID` both also built and verified with
+  the app group in the signature.
+- `verify-extension.sh` now also refuses development-only strings in a release
+  app (for example the adapter's `Vendor/` search path or
+  `NOTCHAKO_EXTENSION_IPC_DIR`); both companions pass.
+- `release-notes.sh` stops when a manifest has no `minimumHostVersion`, and
+  prints "Notchako: <version> or later, with the Extensions page." when it has
+  one.
+- `python3 Distribution/test_layout.py`: 20 checks, OK. Full results are in
+  [test-results.md](test-results.md).
+
 Not checked yet:
 
 - The GitHub workflows have not been run; this repository has no remote yet.
   Their first run, on a pull request and on a tag, is part of the first release.
 - Developer ID signing, notarization and stapling have not been run: they need
   the certificate and notary credentials.
-- The real NotchWho and Browser Live Audio apps have not been through these
-  scripts yet; their app targets are still being added.
+- The `release` environment, tag rules and pinned actions above are not set up
+  yet.
+- `package-dmg.sh` and `notarize.sh` have not been run on the real companions
+  with a Developer ID signature.
