@@ -187,6 +187,7 @@ If NotchWho runs sandboxed, the two folders above are inside its container.
 
 ## More
 
+- [known-limitations.md](known-limitations.md): what it cannot do yet; also printed in each release's notes.
 - [Documentation/audit.md](Documentation/audit.md): what was reviewed and why the design is what it is.
 - [Documentation/security.md](Documentation/security.md): the security review and what stays unverified.
 - [Documentation/validation.md](Documentation/validation.md): what has been measured.

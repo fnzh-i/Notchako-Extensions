@@ -10,9 +10,10 @@ final class TrustPolicyTests: XCTestCase {
 
     private func identity(_ id: String? = "dev.fnsh.notchako", team: String? = testTeam,
                           signature: ExtensionCodeIdentity.Signature = .certificate, pinned: Bool = true,
-                          user: uid_t? = geteuid()) -> ExtensionCodeIdentity {
+                          user: uid_t? = geteuid(), hardened: Bool = true, debuggable: Bool = false) -> ExtensionCodeIdentity {
         ExtensionCodeIdentity(bundleIdentifier: id, teamIdentifier: team, signature: signature,
-                              satisfiesPinnedRequirement: pinned, userID: user)
+                              satisfiesPinnedRequirement: pinned, userID: user, hasHardenedRuntime: hardened,
+                              allowsDebugging: debuggable)
     }
 
     private func release(_ candidate: ExtensionCodeIdentity, own: String? = testTeam) -> ExtensionError.TrustFailure? {
@@ -33,6 +34,43 @@ final class TrustPolicyTests: XCTestCase {
         XCTAssertEqual(release(identity(), own: "not-a-team"), .hostUnsigned)
     }
 
+    func testReleasePolicyNeedsTheHardenedRuntimeAndNoDebugging() {
+        XCTAssertEqual(release(identity(hardened: false)), .hardenedRuntimeMissing)
+        XCTAssertEqual(release(identity(debuggable: true)), .debuggable)
+        XCTAssertEqual(release(identity(hardened: false, debuggable: true)), .hardenedRuntimeMissing)
+        // The other checks still come first.
+        XCTAssertEqual(release(identity(team: "ZZZZZ99999", hardened: false)), .teamMismatch)
+        XCTAssertEqual(release(identity(pinned: false, debuggable: true)), .invalidSignature)
+        // The defaults describe a distribution build.
+        let plain = ExtensionCodeIdentity(bundleIdentifier: "dev.fnsh.notchako", teamIdentifier: testTeam,
+                                          signature: .certificate, satisfiesPinnedRequirement: true)
+        XCTAssertTrue(plain.hasHardenedRuntime)
+        XCTAssertFalse(plain.allowsDebugging)
+        XCTAssertNil(release(plain))
+    }
+
+    func testReleaseValidatorRefusesADebuggablePeerAndBundle() throws {
+        let debuggable = FakeInspector(own: FakeInspector.trusting.own,
+                                       peer: { _, pin in
+                                           var identity = FakeInspector.signed(pin)
+                                           identity.allowsDebugging = true
+                                           return identity
+                                       },
+                                       bundle: { _, pin in
+                                           var identity = FakeInspector.signed(pin, userID: nil)
+                                           identity.hasHardenedRuntime = false
+                                           return identity
+                                       })
+        let validator = ExtensionSecurityValidator(policy: .release, inspector: debuggable, bundleVerdicts: nil)
+        XCTAssertThrowsError(try validator.validateHost(.currentProcess)) { error in
+            XCTAssertEqual(error as? ExtensionError, .untrusted(.debuggable))
+        }
+        XCTAssertThrowsError(try validator.validateBundle(at: URL(fileURLWithPath: "/nonexistent.app"),
+                                                          allowedIdentifiers: ["dev.fnsh.test"])) { error in
+            XCTAssertEqual(error as? ExtensionError, .untrusted(.hardenedRuntimeMissing))
+        }
+    }
+
     #if DEBUG
     func testDevelopmentPolicy() {
         let policy = ExtensionTrustPolicy.development()
@@ -46,6 +84,9 @@ final class TrustPolicyTests: XCTestCase {
         let widened = ExtensionTrustPolicy.development(additionalIdentifiers: ["extensionkit-probe"])
         XCTAssertNil(widened.evaluate(identity("extensionkit-probe", signature: .adHoc), ownTeamIdentifier: nil,
                                       allowedIdentifiers: allowed))
+        // Debug builds of both sides are neither hardened nor locked against debugging.
+        XCTAssertNil(policy.evaluate(identity(signature: .adHoc, pinned: false, hardened: false, debuggable: true),
+                                     ownTeamIdentifier: nil, allowedIdentifiers: allowed))
     }
     #endif
 
@@ -102,6 +143,56 @@ final class TrustPolicyTests: XCTestCase {
         let own = try ExtensionSecurityInspector().identityOfCurrentProcess()
         XCTAssertNotNil(own.bundleIdentifier)
         XCTAssertEqual(own.userID, geteuid())
+    }
+
+    func testRealInspectorReadsTheHardenedRuntimeAndGetTaskAllow() throws {
+        let codesign = URL(fileURLWithPath: "/usr/bin/codesign")
+        // A plain executable: codesign puts no entitlements on a loadable bundle such as the test bundle.
+        let executable = URL(fileURLWithPath: "/usr/bin/true")
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: codesign.path))
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: executable.path))
+        let root = try shortTemporaryDirectory()
+        defer { removeDirectory(root) }
+        let entitlements = root.appendingPathComponent("debug.entitlements")
+        try PropertyListSerialization.data(fromPropertyList: ["com.apple.security.get-task-allow": true],
+                                           format: .xml, options: 0).write(to: entitlements)
+
+        func signedCopy(_ name: String, _ arguments: [String]) throws -> ExtensionCodeIdentity {
+            let app = try makeAppCopy(of: executable, in: root, name: name)
+            let process = Process()
+            process.executableURL = codesign
+            process.arguments = ["--force", "--sign", "-"] + arguments + [app.path]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, name)
+            XCTAssertEqual(try ExtensionSecurityInspector().identity(ofBundleAt: app, pin: nil).signature, .adHoc)
+            return try ExtensionSecurityInspector().identity(ofBundleAt: app, pin: nil)
+        }
+
+        let plain = try signedCopy("Plain", [])
+        XCTAssertFalse(plain.hasHardenedRuntime)
+        XCTAssertFalse(plain.allowsDebugging)
+        let hardened = try signedCopy("Hardened", ["--options", "runtime"])
+        XCTAssertTrue(hardened.hasHardenedRuntime)
+        XCTAssertFalse(hardened.allowsDebugging)
+        let debuggable = try signedCopy("Debuggable", ["--options", "runtime", "--entitlements", entitlements.path])
+        XCTAssertTrue(debuggable.hasHardenedRuntime)
+        XCTAssertTrue(debuggable.allowsDebugging)
+    }
+
+    /// A copy of `executable` in a fresh app bundle.
+    private func makeAppCopy(of executable: URL, in root: URL, name: String) throws -> URL {
+        let app = root.appendingPathComponent("\(name).app", isDirectory: true)
+        let macOS = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: executable, to: macOS.appendingPathComponent(name))
+        let info: [String: Any] = ["CFBundleIdentifier": "dev.fnsh.test", "CFBundleExecutable": name,
+                                   "CFBundlePackageType": "APPL"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: app.appendingPathComponent("Contents/Info.plist"))
+        return app
     }
 
     func testReleasePolicyRejectsThisTestProcessAsAPeer() async throws {

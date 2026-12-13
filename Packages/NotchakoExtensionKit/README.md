@@ -55,7 +55,7 @@ for await item in session.events {
     switch item {
     case .connected: break
     case .event(let event):
-        if let levels = try? event.decode(AudioLevelsEvent.self) { bars.show(levels.levels) }
+        if let levels = await session.decode(event, as: AudioLevelsEvent.self) { bars.show(levels.levels) }
     case .disconnected: activities.removeAll(owner: BrowserLiveAudioExtension.identifier)
     }
 }
@@ -73,17 +73,35 @@ state it shows is always `record.state`, which is derived from the facts in
 Lower-level pieces exist for hosts that need them: `ExtensionDiscovery`,
 `ExtensionSocketTransport.connect` and `ExtensionHostConnection.open`.
 
+`session.decode(_:as:)` counts an event that fails validation against the
+live connection, like `connection.decode(_:as:)`; three of them close it.
+Prefer it to `try? event.decode(...)`, which counts nothing.
+
 Discovery and every connection attempt check the companion's signature on
 disk. That check reads and hashes the whole app, so the validator remembers a
 passed verdict in `validator.bundleVerdicts` (an `ExtensionBundleVerdictCache`,
 shared by copies of the validator, at most 8 apps). The verdict is reused only
-while the app's fingerprint is unchanged: device, inode, size, modification
-and change times of the app folder, `Contents`, `Contents/Info.plist`,
-`Contents/MacOS`, the main executable and
-`Contents/_CodeSignature/CodeResources`. Updating or replacing the app changes
-it, and the next check is a full one. A failed check is never remembered. The
-check of the running companion on each connection is never cached. Pass
-`bundleVerdicts: nil` to check every time, or call `removeAll()` to start over.
+while the app's fingerprint is unchanged, and for at most ten minutes
+(`maximumAge`). The fingerprint is the file identity (device and inode) of the
+app folder, `Contents`, `Contents/MacOS` and the main executable, the
+executable's size, and the identity and SHA-256 of `Contents/Info.plist` and
+`Contents/_CodeSignature/CodeResources`. Updating, re-signing or replacing the
+app changes it, and the next check is a full one. An edit in place that keeps
+every one of those files as it was (a sealed resource, or nested code) is
+caught by the full check once the ten minutes are up. A failed check is never
+remembered. The check of the running companion on each connection is never
+cached. Pass `bundleVerdicts: nil` to check every time, or call `removeAll()`
+to start over.
+
+The fingerprint reads no file dates. A companion lives outside the host's
+containers, and file dates there are a "required reason" API for which the
+host's privacy manifest has no fitting reason. Discovery reads the manifest
+the same way (`URLResourceValues` and `open`/`read`, no `stat`).
+
+When the process on the companion's socket fails the peer check although the
+app on disk passed, the session throws `untrusted(.unexpectedPeer)` and records
+it with `registry.setFailure`, so the Extensions page shows an error instead
+of nothing. It stays until a connection succeeds.
 
 ## How a companion uses it
 
@@ -103,6 +121,9 @@ do {
     try server.start()
 } catch ExtensionSocketError.alreadyListening {
     // Another copy is running: hand over and quit.
+} catch ExtensionSocketError.socketOccupiedByUntrustedProcess {
+    // Something not signed like this app holds the socket: report it, do not
+    // quit as if it were another copy.
 }
 
 for await command in server.commands {
@@ -132,6 +153,22 @@ connection. Three of them close it.
   team and identifier are pinned inside the code requirement, so the check
   cannot be satisfied by a different signer. The host accepts only the
   extension's own bundle identifier; a companion accepts only Notchako.
+- **Release builds also need a locked-down peer.** The peer's signature must
+  turn on the hardened runtime (`codesign --options runtime`) and must not
+  carry `com.apple.security.get-task-allow`
+  (`untrusted.hardenedRuntimeMissing`, `untrusted.debuggable`). Without them
+  another process of the same user could inject code into the peer or attach
+  to it and speak with its signature. A release build signed with an Apple
+  Development certificate from Xcode usually carries `get-task-allow`, so use
+  debug builds of both sides for local trials.
+- **One copy per companion.** The listener holds `flock` on
+  `<socket name>.lock` in the socket folder from before it probes, clears or
+  binds the socket until it closes, so two copies started at the same moment
+  cannot both decide the socket is stale. A second copy that finds a trusted
+  listener fails with `alreadyListening`. If whatever listens is not signed
+  like the companion itself, `server.start()` fails with
+  `socketOccupiedByUntrustedProcess` instead, so the companion can say so. The
+  lock file stays in the folder after the companion quits; that is expected.
 - **An app without a team trusts nobody.** A release build that is unsigned or
   ad-hoc signed has no team identifier, so it rejects every peer
   (`untrusted.hostUnsigned`).
@@ -150,6 +187,21 @@ connection. Three of them close it.
 - **No timers while idle.** Keepalive runs only while connected. Reconnecting
   after a crash happens a few times with growing delays, and only while the
   host still needs the companion.
+
+### Required-reason APIs in the runtime
+
+For the host's and the companions' privacy manifests. These are every call in
+`Sources/NotchakoExtensionRuntime` to an API on Apple's required-reason list:
+
+| Category | Where | What it touches |
+|---|---|---|
+| File timestamp (`lstat`) | `ExtensionSocket.swift`, `ExtensionSocketDirectory.prepare` and `check` | The socket folder: `ipc` inside the App Group container (debug builds only: the override or the caches folder). |
+| File timestamp (`lstat`) | `ExtensionSocket.swift`, `ExtensionSocketListener.init`, `close` and `clearStaleSocket` | The socket file inside that folder. |
+
+Only the type, owner, permissions, device and inode are read; no date is
+used. There is no use of system boot time (`systemUptime`,
+`mach_absolute_time`; the clock is `ContinuousClock`), disk space or user
+defaults in the runtime.
 
 ### Development builds
 

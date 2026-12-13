@@ -275,4 +275,74 @@ final class HostSessionTests: XCTestCase {
         XCTAssertFalse(reconnecting)
         XCTAssertEqual(clock.sleeperCount, 0)
     }
+
+    // MARK: Something else on the socket
+
+    /// The app on disk passes, but the process on its socket does not.
+    private func impostorValidator() -> ExtensionSecurityValidator {
+        ExtensionSecurityValidator(policy: .release,
+                                   inspector: FakeInspector(own: FakeInspector.trusting.own,
+                                                            peer: FakeInspector.unsignedPeers.peer,
+                                                            bundle: FakeInspector.trusting.bundle))
+    }
+
+    func testAnUntrustedProcessOnTheSocketIsAVisibleFailure() async throws {
+        let companion = FakeCompanion()
+        companion.isRunning = true
+        let registry = ExtensionRegistry(descriptors: [testDescriptor])
+        registry.setPreference(testDescriptor.id, .enabled)
+        let session = ExtensionHostSession(descriptor: testDescriptor, host: testHost, registry: registry,
+                                           locator: FakeLocator(apps: ["dev.fnsh.test": app]), launcher: companion,
+                                           validator: impostorValidator(), socketDirectory: { URL(fileURLWithPath: "ipc") },
+                                           connector: companion, isNeeded: { true })
+        await assertThrows(.untrusted(.unexpectedPeer)) { try await session.ensureConnected() }
+        let record = try XCTUnwrap(registry.record(for: testDescriptor.id))
+        XCTAssertEqual(record.state, .error)
+        XCTAssertEqual(record.lastError, .untrusted(.unexpectedPeer))
+        XCTAssertEqual(record.lifecycle.installation, .present, "The app on disk is still fine.")
+        XCTAssertEqual(companion.launchCount, 0)
+
+        // The next attempt finds the app trusted again but keeps the failure
+        // until a connection succeeds.
+        await assertThrows(.untrusted(.unexpectedPeer)) { try await session.ensureConnected() }
+        XCTAssertEqual(registry.record(for: testDescriptor.id)?.lastError, .untrusted(.unexpectedPeer))
+    }
+
+    func testAFailedConnectionAfterAnImpostorClearsOnSuccess() async throws {
+        let companion = FakeCompanion()
+        companion.isRunning = true
+        let registry = ExtensionRegistry(descriptors: [testDescriptor])
+        registry.setPreference(testDescriptor.id, .enabled)
+        registry.setFailure(testDescriptor.id, .untrusted(.unexpectedPeer))
+        let session = makeSession(companion, registry: registry, clock: ManualClock(), needed: Box(true))
+        _ = try await session.ensureConnected()
+        XCTAssertNil(registry.record(for: testDescriptor.id)?.lastError)
+        XCTAssertEqual(registry.state(of: testDescriptor.id), .ready)
+        await session.disconnect(.hostQuit)
+    }
+
+    // MARK: Decoding
+
+    func testDecodeCountsSchemaFailuresAgainstTheLiveConnection() async throws {
+        let companion = FakeCompanion()
+        companion.isRunning = true
+        let session = makeSession(companion, registry: ExtensionRegistry(descriptors: [testDescriptor]),
+                                  clock: ManualClock(), needed: Box(false))
+        let live = try await session.ensureConnected()
+        let good = try ExtensionEvent(readyStatus)
+        let decoded = await session.decode(good, as: ExtensionStatusReport.self)
+        XCTAssertEqual(decoded, readyStatus)
+        XCTAssertEqual(live.channel.schemaFailureCount, 0)
+
+        let bad = ExtensionEvent(topic: ExtensionStatusReport.topic, payload: Data("{}".utf8))
+        for count in 1..<ExtensionRuntime.violationLimit {
+            let nothing = await session.decode(bad, as: ExtensionStatusReport.self)
+            XCTAssertNil(nothing)
+            XCTAssertEqual(live.channel.schemaFailureCount, count)
+            XCTAssertNil(live.currentEnd)
+        }
+        _ = await session.decode(bad, as: ExtensionStatusReport.self)
+        let end = await live.end
+        XCTAssertEqual(end, .lost(.protocolViolation("Too many messages failed validation.")))
+    }
 }

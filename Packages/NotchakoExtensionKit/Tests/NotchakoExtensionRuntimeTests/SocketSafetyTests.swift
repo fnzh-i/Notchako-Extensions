@@ -120,10 +120,13 @@ final class SocketSafetyTests: XCTestCase {
     func testClosingAListenerDoesNotRemoveASuccessorsSocket() throws {
         let first = try ExtensionSocketListener(directory: directory, socketName: "t")
         unlink(first.path)
-        let second = try ExtensionSocketListener(directory: directory, socketName: "t")
+        // Something that ignores the lock binds the path while the first copy still runs.
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(fd) }
+        XCTAssertEqual(try ExtensionSocketAddress(first.path).withSockaddr { Darwin.bind(fd, $0, $1) }, 0)
         first.close()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
-        second.close()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: first.path))
+        unlink(first.path)
     }
 
     func testConnectingWithNothingThereSaysSo() {

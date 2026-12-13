@@ -34,14 +34,16 @@ if manifest.get("experimental"):
     limitations = "- This extension is experimental.\n" + limitations
 
 minimum_host = manifest.get("minimumHostVersion")
+if not minimum_host:
+    # The notes must say which Notchako the extension needs.
+    sys.exit(f"{name}/manifest.json sets no minimumHostVersion.")
 values = {
     "NAME": manifest["name"],
     "VERSION": manifest["version"],
     "SUMMARY": manifest.get("summary", ""),
     "DMG": dmg.name,
     "MINIMUM_MACOS": info.get("LSMinimumSystemVersion", "15.0"),
-    "MINIMUM_NOTCHAKO": (f"{minimum_host} or later, with the Extensions page." if minimum_host
-                         else "a build with the Extensions page. This release sets no minimum Notchako version."),
+    "MINIMUM_NOTCHAKO": f"{minimum_host} or later, with the Extensions page.",
     "PERMISSIONS": "\n".join(f"- {p}" for p in permissions) or "- None.",
     "CHECKSUM": pathlib.Path(f"{dmg}.sha256").read_text().strip(),
     "NOTICES": notices or "It contains no third-party code.",

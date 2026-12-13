@@ -29,6 +29,9 @@ HOME_PATH = re.compile("(?<![A-Za-z0-9_.~-])/" + "(?:Users|home)/[A-Za-z0-9._-]+
 PRIVATE_MATERIAL = re.compile("-----BEGIN [A-Z ]*" + "(?:PRIVATE KEY|CERTIFICATE)-----")
 # A real identity names a ten-character team; placeholders such as (TEAMID) do not.
 SIGNING_IDENTITY = re.compile("(?:Developer ID Application|Apple Distribution|Apple Development)" + r": [^\n\"'<>$]+\([A-Z0-9]{10}\)")
+# The migration report lists original and new locations as full paths, as the
+# owner's brief asks; it is the only file allowed to.
+FULL_PATHS_ALLOWED = {"Documentation/migration-report.md"}
 BINARY_SUFFIXES = {".png", ".icns", ".jpg", ".jpeg", ".gif", ".wav", ".pdf", ".dmg", ".zip", ".a", ".dylib"}
 
 
@@ -143,6 +146,100 @@ class ExtensionFolderTests(unittest.TestCase):
                 self.assertNotIn("com.apple.security.app-sandbox", entitlements)
 
 
+class ReleaseNotesTests(unittest.TestCase):
+    def release_notes(self, root, name):
+        folder = tempfile.mkdtemp(prefix="notchako-notes-")
+        try:
+            dmg = Path(folder) / f"{name}-v1.dmg"
+            dmg.write_bytes(b"")
+            Path(f"{dmg}.sha256").write_text(f"0000  {dmg.name}\n")
+            return subprocess.run(["bash", str(ROOT / "Distribution" / "release-notes.sh"), name, str(dmg)],
+                                  env={**os.environ, "EXTENSIONS_ROOT": str(root)}, capture_output=True, text=True)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_every_manifest_names_a_minimum_notchako_version(self):
+        for folder in EXTENSIONS:
+            with self.subTest(extension=folder.name):
+                manifest = extension_manifest.load(folder / "manifest.json")
+                self.assertRegex(manifest.get("minimumHostVersion", ""), r"^[0-9]+\.[0-9]+\.[0-9]+$")
+
+    def test_notes_print_the_minimum_notchako_version_and_limitations(self):
+        for folder in EXTENSIONS:
+            with self.subTest(extension=folder.name):
+                if not (folder / "Resources" / "Info.plist").is_file():
+                    self.skipTest(f"{folder.name}/Resources/Info.plist does not exist yet")
+                manifest = extension_manifest.load(folder / "manifest.json")
+                result = self.release_notes(ROOT, folder.name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"- Notchako: {manifest['minimumHostVersion']} or later", result.stdout)
+                self.assertNotIn("sets no minimum", result.stdout)
+                self.assertTrue((folder / "known-limitations.md").is_file(), f"{folder.name} has no known-limitations.md")
+                self.assertNotIn("None recorded for this release", result.stdout)
+
+    def test_notes_refuse_a_manifest_without_a_minimum_version(self):
+        source = next((f for f in EXTENSIONS if (f / "Resources" / "Info.plist").is_file()), None)
+        if source is None:
+            self.skipTest("no extension has an Info.plist yet")
+        root = Path(tempfile.mkdtemp(prefix="notchako-notes-root-"))
+        try:
+            copy = root / "Extensions" / source.name
+            shutil.copytree(source / "Resources", copy / "Resources")
+            manifest = extension_manifest.load(source / "manifest.json")
+            manifest.pop("minimumHostVersion", None)
+            (copy / "manifest.json").write_text(json.dumps(manifest))
+            result = self.release_notes(root, source.name)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("minimumHostVersion", result.stderr)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+class HarnessProcessTests(unittest.TestCase):
+    """Distribution/harness-processes.sh, which e2e.sh uses for its leftover check."""
+
+    def test_only_harnesses_started_from_the_run_folder_count(self):
+        base = Path(tempfile.mkdtemp(prefix="notchako-run-"))
+        started = []
+        try:
+            def start(path, *arguments):
+                # /bin/sleep, shown under the given path: the process list then
+                # reads like a harness started from there.
+                process = subprocess.Popen([str(path), *arguments], executable="/bin/sleep")
+                started.append(process)
+                return process
+
+            run = base / "run-1"
+            ours = start(run / "e2e-1" / "liveaudio-harness.bundle" / "Contents" / "MacOS" / "liveaudio-harness", "30")
+            other_run = start(base / "run-2" / "notchwho-harness", "30")
+            # Mentions a harness and the run folder, but is not one.
+            mention = subprocess.Popen(["sh", "-c", "sleep 30; true", f"{run}/notchwho-harness"])
+            started.append(mention)
+            run.mkdir()
+            result = subprocess.run(["bash", str(ROOT / "Distribution" / "harness-processes.sh"), str(run)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            pids = {int(line.split()[0]) for line in result.stdout.splitlines() if line.strip()}
+            self.assertEqual(pids, {ours.pid})
+            self.assertNotIn(other_run.pid, pids)
+            self.assertNotIn(mention.pid, pids)
+            ours.kill()
+            ours.wait()
+            result = subprocess.run(["bash", str(ROOT / "Distribution" / "harness-processes.sh"), str(run)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.stdout.strip(), "")
+        finally:
+            for process in started:
+                process.kill()
+                process.wait()
+            shutil.rmtree(base, ignore_errors=True)
+
+    def test_e2e_checks_only_its_own_run(self):
+        text = (ROOT / "Distribution" / "e2e.sh").read_text()
+        self.assertIn('harness-processes.sh" "$RUN_FOLDER"', text)
+        self.assertNotIn("pgrep", text)
+
+
 class RepositoryHygieneTests(unittest.TestCase):
     def test_text_files_hold_no_home_paths_keys_certificates_or_identities(self):
         for path in repository_files():
@@ -151,7 +248,8 @@ class RepositoryHygieneTests(unittest.TestCase):
                 continue
             name = path.relative_to(ROOT)
             with self.subTest(file=str(name)):
-                self.assertIsNone(HOME_PATH.search(text), "absolute home-directory path")
+                if str(name) not in FULL_PATHS_ALLOWED:
+                    self.assertIsNone(HOME_PATH.search(text), "absolute home-directory path")
                 self.assertIsNone(PRIVATE_MATERIAL.search(text), "private key or certificate")
                 self.assertIsNone(SIGNING_IDENTITY.search(text), "signing identity")
 
@@ -213,7 +311,22 @@ class WorkflowTests(unittest.TestCase):
                     if re.match(r"\s*runs-on:", line):
                         self.assertIn("macos-15", line)
                     if re.match(r"\s*-?\s*uses:", line):
-                        self.assertRegex(line, r"@v\d+\s*$", "actions are pinned to a major version")
+                        self.assertRegex(line, r"@(v\d+|[0-9a-f]{40}(\s+#\s*v[\d.]+)?)\s*$",
+                                         "actions are pinned to a major version or a commit")
+
+    def test_jobs_with_secrets_wait_for_the_release_environment(self):
+        for path, text in self.workflows().items():
+            jobs = text.split("\njobs:\n", 1)[1] if "\njobs:\n" in text else ""
+            for block in re.split(r"(?m)^(?=  [A-Za-z0-9_-]+:\s*$)", jobs):
+                name = block.split(":", 1)[0].strip()
+                if not name:
+                    continue
+                with self.subTest(workflow=path.name, job=name):
+                    if "secrets." in block:
+                        self.assertRegex(block, r"(?m)^    environment: release\s*$")
+                        self.assertIn("startsWith(github.ref, 'refs/tags/", block)
+                    if "gh release" in block:
+                        self.assertIn("environment: release", block)
 
     def test_extension_workflows_build_only_their_own_extension(self):
         for path, text in self.workflows().items():

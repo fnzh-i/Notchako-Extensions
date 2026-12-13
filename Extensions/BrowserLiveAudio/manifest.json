@@ -3,6 +3,7 @@
   "name": "Browser Live Audio",
   "version": "1.0.0",
   "apiVersion": 1,
+  "minimumHostVersion": "1.0.0",
   "publisher": "fnsh",
   "executionMode": "onDemand",
   "capabilities": [

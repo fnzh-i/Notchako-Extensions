@@ -49,7 +49,7 @@ public protocol NotchWhoServiceDelegate: AnyObject {
 public final class NotchWhoService {
     /// How long the app stays with no host, no window and no session before it
     /// quits (architecture section 9). The default for `idleQuitDelay`.
-    public static let idleQuitDelay: TimeInterval = 20
+    public nonisolated static let idleQuitDelay: TimeInterval = 20
     /// The longest lifetime the kit lets an activity ask for.
     public static let activityTimeToLive = ExtensionActivityRequest.maximumTimeToLive
     /// Renewals come well before any expiry, including a host that shortens the lifetime.

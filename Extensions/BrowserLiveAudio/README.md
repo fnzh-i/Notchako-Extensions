@@ -18,6 +18,17 @@ installs nothing else, and Notchako works the same without it.
   the title, artist, album, position, the app that plays, and small artwork. It
   also forwards the notch's playback controls (play/pause, next, previous, seek,
   shuffle, repeat).
+  Only the Direct edition of Notchako asks for this. The App Store edition asks
+  for live levels only, and Browser Live Audio never starts the adapter for it,
+  even if asked.
+- **Before the adapter runs.** The adapter is a small perl script and framework
+  run by `/usr/bin/perl`. Before each start Browser Live Audio checks its own
+  signature, nested code and resources included, and refuses to start the
+  helper if anything in the app changed; the Extensions page then shows an
+  error. The helper gets a fixed environment (`PATH=/usr/bin:/bin` only), so
+  nothing such as `PERL5LIB`, `PERL5OPT` or `DYLD_*` is passed on to it. Debug
+  builds without a bundle signature skip the check and log that once; release
+  builds only use the adapter inside the app.
 
 ## What it captures, and what it never keeps
 

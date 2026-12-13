@@ -16,7 +16,7 @@ import PackageDescription
 // unhandled files. Only list items that exist: a missing one warns too.
 let topLevel = ["Camera", "Vision", "Recognition", "Liveness", "Enrollment", "Security", "Storage", "Core", "Lifecycle",
                 "Service", "App", "Tests", "Models", "Documentation", "Resources",
-                "manifest.json", "README.md"]
+                "manifest.json", "README.md", "known-limitations.md"]
 
 func excluding(_ sources: [String]) -> [String] {
     topLevel.filter { !sources.contains($0) }

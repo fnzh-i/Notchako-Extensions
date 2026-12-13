@@ -17,20 +17,36 @@ public enum HarnessExit: Int32, Sendable {
     case couldNotListen = 4
 }
 
-/// One line per lifecycle event on standard error: `<tool> <event> [key=value…]`.
-/// Lines are written whole and flushed at once, so a reader sees them in order
-/// even when the process is killed right after.
+/// One line per lifecycle event on standard error:
+/// `<tool> <event> [key=value…] t=<time>`. The time is UTC with milliseconds,
+/// so the time from launch to handshake can be read from the log
+/// (`launched` to `host-connected`). Lines are written whole and flushed at
+/// once, so a reader sees them in order even when the process is killed right after.
 public final class HarnessLog: Sendable {
     public let tool: String
     private let lock = OSAllocatedUnfairLock()
+    private let clock: @Sendable () -> Date
 
-    public init(tool: String) { self.tool = tool }
+    public init(tool: String, clock: @escaping @Sendable () -> Date = { Date() }) {
+        self.tool = tool
+        self.clock = clock
+    }
 
     public func emit(_ event: String, _ fields: String...) {
-        let line = ([tool, event] + fields).joined(separator: " ") + "\n"
+        let text = line(event, fields)
         lock.withLock {
-            FileHandle.standardError.write(Data(line.utf8))
+            FileHandle.standardError.write(Data(text.utf8))
         }
+    }
+
+    /// The line `emit` writes, ending in a line break.
+    public func line(_ event: String, _ fields: [String]) -> String {
+        ([tool, event] + fields + ["t=\(Self.timestamp(clock()))"]).joined(separator: " ") + "\n"
+    }
+
+    /// For example `2026-12-13T09:41:07.250Z`.
+    public static func timestamp(_ date: Date) -> String {
+        date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
     }
 
     /// Logs the end and exits.

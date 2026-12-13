@@ -29,6 +29,9 @@ env:
   EXTENSION: BrowserLiveAudio
   TAG_PREFIX: browser-live-audio-v
 
+# Actions are referenced by major-version tag. Pin each `uses:` to its full
+# commit SHA (keep the tag as a trailing comment) before the first release.
+
 jobs:
   test:
     runs-on: macos-15
@@ -47,6 +50,9 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/browser-live-audio-v')
     needs: test
+    # Signing and notary secrets live in the protected "release" environment,
+    # so a pushed tag waits for a reviewer's approval before this job starts.
+    environment: release
     runs-on: macos-15
     timeout-minutes: 90
     permissions:

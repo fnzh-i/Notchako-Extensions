@@ -207,6 +207,20 @@ while read -r OWNER KIND MARKER; do
   esac
 done <<< "$MARKERS"
 
+# Development-only paths and switches are compiled into debug builds only.
+DEVELOPMENT_ONLY='
+Vendor/mediaremote-adapter/bin
+build/MediaRemoteAdapter.framework
+BROWSERLIVEAUDIO_SYNTHETIC
+BROWSERLIVEAUDIO_MANIFEST
+NOTCHWHO_MANIFEST
+NOTCHAKO_EXTENSION_IPC_DIR
+Synthetic Song
+'
+while IFS= read -r MARKER; do
+  [[ -z "$MARKER" ]] || ! grep -qF "$MARKER" "$TMP/strings.txt" || fail "contains the development-only text '$MARKER'"
+done <<< "$DEVELOPMENT_ONLY"
+
 if (( ADHOC )); then
   echo "Verified $NAME $VERSION ($ID): ad-hoc signature, $(echo "$ARCHS" | tr ' ' '/'). Not distributable."
 else

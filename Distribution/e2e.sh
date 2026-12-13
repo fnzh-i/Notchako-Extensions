@@ -71,7 +71,10 @@ cp "$ROOT/Extensions/NotchWho/manifest.json" "$BIN/notchwho-harness.manifest.jso
 cp "$ROOT/Extensions/BrowserLiveAudio/manifest.json" "$BIN/liveaudio-harness.manifest.json"
 echo "Harnesses in $BIN"
 
-# 2. The host's end-to-end suites, once per edition and run.
+# 2. The host's end-to-end suites, once per edition and run. Every harness this
+# run starts lives under its own folder, so the check at the end counts only those.
+RUN_FOLDER="$OUT/work/run-$(date +%Y%m%d-%H%M%S)-$$"
+mkdir -p "$RUN_FOLDER"
 FAILED=0
 SUMMARY=()
 for EDITION_NAME in "${EDITIONS[@]}"; do
@@ -80,7 +83,7 @@ for EDITION_NAME in "${EDITIONS[@]}"; do
     appstore-companions) EDITION_ENV=(NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1) ;;
   esac
   for (( RUN = 1; RUN <= RUNS; RUN++ )); do
-    WORK="$OUT/work/$EDITION_NAME-$RUN"
+    WORK="$RUN_FOLDER/$EDITION_NAME-$RUN"
     LOG="$OUT/$EDITION_NAME-$RUN.log"
     mkdir -p "$WORK"
     echo "== $EDITION_NAME, run $RUN of $RUNS (log: $LOG)"
@@ -99,8 +102,8 @@ for EDITION_NAME in "${EDITIONS[@]}"; do
   done
 done
 
-# 3. Nothing may outlive the tests.
-LEFT="$(pgrep -fl 'notchwho-harness|liveaudio-harness' || true)"
+# 3. Nothing this run started may outlive the tests.
+LEFT="$("$DISTRIBUTION/harness-processes.sh" "$RUN_FOLDER")"
 echo
 printf '%s\n' "${SUMMARY[@]}"
 if [[ -n "$LEFT" ]]; then

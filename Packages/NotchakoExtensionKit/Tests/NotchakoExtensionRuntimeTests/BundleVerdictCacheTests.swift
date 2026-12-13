@@ -155,8 +155,9 @@ final class BundleVerdictCacheTests: XCTestCase {
         try validate(validator, app)
         var expected = 1
         for file in ["Contents/_CodeSignature/CodeResources", "Contents/Info.plist"] {
-            // Same file, same size, different bytes.
+            // Same file, same size, different bytes: the last byte becomes a space.
             let handle = try FileHandle(forWritingTo: app.appendingPathComponent(file))
+            try handle.seek(toOffset: try handle.seekToEnd() - 1)
             try handle.write(contentsOf: Data(" ".utf8))
             try handle.close()
             try validate(validator, app)

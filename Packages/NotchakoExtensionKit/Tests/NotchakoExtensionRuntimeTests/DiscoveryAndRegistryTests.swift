@@ -71,6 +71,22 @@ final class DiscoveryTests: XCTestCase {
         }
     }
 
+    func testAManifestThatIsNotAPlainFileIsRefused() throws {
+        let app = try makeBundle(in: root, manifest: nil)
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/Resources/manifest.json"),
+                                                withIntermediateDirectories: false)
+        XCTAssertThrowsError(try ExtensionDiscovery.readManifest(inBundleAt: app)) { error in
+            XCTAssertEqual(error as? ExtensionError, .invalidManifest("The manifest is not a plain file."))
+        }
+    }
+
+    func testAManifestOfExactlyTheLimitIsRead() throws {
+        var manifest = try json(testManifest())
+        manifest.append(Data(repeating: 0x20, count: ExtensionManifest.maximumFileBytes - manifest.count))
+        let app = try makeBundle(in: root, manifest: manifest)
+        XCTAssertEqual(try ExtensionDiscovery.readManifest(inBundleAt: app).id, testDescriptor.id)
+    }
+
     func testSymlinkedResourcesFolderIsNotFollowed() throws {
         let elsewhere = root.appendingPathComponent("elsewhere", isDirectory: true)
         try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)

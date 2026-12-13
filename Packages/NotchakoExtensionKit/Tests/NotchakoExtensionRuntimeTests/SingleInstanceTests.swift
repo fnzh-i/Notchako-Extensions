@@ -21,6 +21,8 @@ final class SingleInstanceTests: XCTestCase {
             DispatchQueue.concurrentPerform(iterations: contenders) { _ in
                 do {
                     let listener = try ExtensionSocketListener(directory: folder, socketName: "t")
+                    // Accept at once, as a companion does, so the others' probes do not fill the backlog.
+                    listener.start { $0.close() }
                     winners.mutate { $0.append(listener) }
                 } catch {
                     others.mutate { $0.append("\(error)") }
@@ -31,7 +33,7 @@ final class SingleInstanceTests: XCTestCase {
             XCTAssertEqual(Set(others.value), contenders > 1 ? ["\(ExtensionSocketError.alreadyListening)"] : [],
                            "round \(round)")
             guard let winner = winners.value.first else { continue }
-            winner.start { $0.close() }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: winner.path), "round \(round)")
             XCTAssertNoThrow(try ExtensionSocketTransport.connect(to: winner.path).close(), "round \(round)")
         }
     }
