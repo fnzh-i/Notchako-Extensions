@@ -122,6 +122,22 @@ public actor ExtensionHostSession {
     /// True while a reconnect is scheduled.
     public var isReconnecting: Bool { reconnect != nil }
 
+    /// Decodes and validates a typed event from `events`. A failure is counted
+    /// against the live connection (`ExtensionRuntime.violationLimit` of them
+    /// close it) and returns `nil`. Use it instead of `try? event.decode`.
+    public func decode<P: ExtensionPayload>(_ event: ExtensionEvent, as type: P.Type) -> P? {
+        do { return try event.decode(type) } catch {
+            reportSchemaFailure()
+            return nil
+        }
+    }
+
+    /// Counts an event on a known topic that the host could not use against
+    /// the live connection.
+    public func reportSchemaFailure() {
+        currentConnection?.reportSchemaFailure()
+    }
+
     // MARK: Steps
 
     private func establish() async throws -> ExtensionHostConnection {
@@ -140,9 +156,16 @@ public actor ExtensionHostSession {
             if let reason = found.compatibility.failureReason { throw ExtensionError.incompatible(reason) }
 
             let transport = try await reach(found.location)
-            let live = try await ExtensionHostConnection.open(transport: transport, descriptor: descriptor, host: host,
+            let live: ExtensionHostConnection
+            do {
+                live = try await ExtensionHostConnection.open(transport: transport, descriptor: descriptor, host: host,
                                                               validator: validator, acceptedEventTopics: acceptedEventTopics,
                                                               options: options)
+            } catch ExtensionError.untrusted {
+                // The app on disk just passed, so whatever answered on its
+                // socket is something else in its place.
+                throw ExtensionError.untrusted(.unexpectedPeer)
+            }
             connection = live
             reconnect?.cancel()
             reconnect = nil
@@ -156,7 +179,10 @@ public actor ExtensionHostSession {
             let failure = (error as? ExtensionError) ?? .connectionFailed("The extension could not be reached.")
             registry.setLink(id, .idle)
             switch failure {
+            case .untrusted(.unexpectedPeer):
+                registry.setFailure(id, failure)
             case .notInstalled, .untrusted:
+                // Discovery has recorded these already.
                 break
             case .incompatible(let reason):
                 registry.setCompatibility(id, ExtensionCompatibility(failing: reason))

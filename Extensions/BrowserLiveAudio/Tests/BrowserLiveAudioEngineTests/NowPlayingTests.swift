@@ -2,6 +2,7 @@ import BrowserLiveAudioContract
 import CoreGraphics
 import Foundation
 import ImageIO
+import Security
 import Testing
 @testable import BrowserLiveAudioEngine
 
@@ -189,10 +190,49 @@ private func pixelSize(_ data: Data) -> (Int, Int)? {
         #expect(candidates.first == AdapterResources(
             script: app.appendingPathComponent("Resources/mediaremote-adapter.pl"),
             framework: app.appendingPathComponent("Frameworks/MediaRemoteAdapter.framework")))
-        // Then the development folders, walking up from the executable.
+        #if DEBUG
+        // Debug builds then try the development folders, walking up from the executable.
         #expect(candidates[1].script == app.appendingPathComponent("MacOS/Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl"))
         #expect(candidates[1].framework == app.appendingPathComponent("MacOS/build/MediaRemoteAdapter.framework"))
         #expect(candidates.count == 7)
+        #else
+        // Release builds look inside the app only.
+        #expect(candidates.count == 1)
+        #endif
+    }
+
+    @Test func withoutAnAppOnlyDebugBuildsLookElsewhere() {
+        let candidates = AdapterResources.candidates(
+            resourceURL: nil, frameworksURL: nil,
+            executableURL: FileManager.default.temporaryDirectory.appendingPathComponent("tool/BrowserLiveAudio"))
+        #if DEBUG
+        #expect(candidates.count == 6)
+        #else
+        #expect(candidates.isEmpty)
+        #endif
+    }
+
+    @Test func theHelperGetsAFixedMinimalEnvironment() {
+        #expect(AdapterLaunch.minimalEnvironment == ["PATH": "/usr/bin:/bin"])
+        let launch = AdapterLaunch(executableURL: AdapterResources.perl, arguments: [])
+        #expect(launch.environment == AdapterLaunch.minimalEnvironment)
+    }
+
+    /// The real process wrapper replaces the environment instead of adding to it.
+    @Test func nothingIsInheritedFromThisProcess() async throws {
+        let names = ["PERL5LIB", "PERL5OPT", "PERLLIB", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH"]
+        for name in names { setenv(name, "/tmp/injected", 1) }
+        defer { for name in names { unsetenv(name) } }
+        let output = Collector<Data>()
+        let ended = Collector<Bool>()
+        let process = FoundationAdapterProcess(AdapterLaunch(
+            executableURL: URL(fileURLWithPath: "/usr/bin/env"), arguments: [],
+            output: { output.append($0) }, termination: { ended.append(true) }))
+        try process.run()
+        process.waitUntilExit()
+        #expect(await eventually { output.values.last?.isEmpty == true })
+        let text = String(decoding: output.values.reduce(Data(), +), as: UTF8.self)
+        #expect(text.split(separator: "\n").sorted() == ["PATH=/usr/bin:/bin"])
     }
 
     @Test func theLookupNeedsBothFiles() {
@@ -206,9 +246,10 @@ private func pixelSize(_ data: Data) -> (Int, Int)? {
 @Suite struct NowPlayingMonitorTests {
     private let callbacks = DispatchQueue(label: "now-playing-tests")
 
-    private func monitor(_ fakes: FakeAdapterFactory, restartDelay: TimeInterval = 0.05) -> NowPlayingMonitor {
-        NowPlayingMonitor(resources: fakeResources, processFactory: fakes.factory, callbackQueue: callbacks,
-                          restartDelay: restartDelay)
+    private func monitor(_ fakes: FakeAdapterFactory, integrity: FakeIntegrity = FakeIntegrity(),
+                         restartDelay: TimeInterval = 0.05) -> NowPlayingMonitor {
+        NowPlayingMonitor(resources: fakeResources, processFactory: fakes.factory, integrity: integrity,
+                          callbackQueue: callbacks, restartDelay: restartDelay)
     }
 
     @Test func streamingRunsTheAdapterAsBefore() throws {
@@ -221,6 +262,40 @@ private func pixelSize(_ data: Data) -> (Int, Int)? {
         #expect(stream.launch.executableURL.path == "/usr/bin/perl")
         #expect(stream.launch.arguments == [fakeResources.script.path, fakeResources.framework.path,
                                             "stream", "--micros", "--debounce=50"])
+        #expect(stream.launch.environment == ["PATH": "/usr/bin:/bin"])
+    }
+
+    @Test func theAppIsCheckedBeforeEveryStart() async throws {
+        let fakes = FakeAdapterFactory()
+        let integrity = FakeIntegrity()
+        let monitor = monitor(fakes, integrity: integrity)
+        monitor.start { _ in }
+        defer { monitor.stop() }
+        #expect(integrity.checks == 1)
+        try #require(fakes.streams.first).crash()
+        #expect(await eventually { fakes.streams.count == 2 })
+        #expect(integrity.checks == 2)
+    }
+
+    @Test func aFailedSignatureCheckStartsNothingAndIsReported() async throws {
+        let fakes = FakeAdapterFactory()
+        let monitor = monitor(fakes, integrity: FakeIntegrity(.invalid(-67054)))
+        let problems = Collector<NowPlayingProblem>()
+        monitor.start({ _ in }, problem: { problems.append($0) })
+        monitor.send(PlaybackCommand(action: .next))
+        #expect(await eventually { problems.values.count == 2 })
+        await settle(0.2)
+        #expect(fakes.processes.isEmpty)
+        #expect(problems.values == [.untrustedApp(-67054), .untrustedApp(-67054)])
+        monitor.stop()
+    }
+
+    @Test func anUnsignedDevelopmentBuildStillRuns() throws {
+        let fakes = FakeAdapterFactory()
+        let monitor = monitor(fakes, integrity: FakeIntegrity(.unsignedDevelopmentBuild))
+        monitor.start { _ in }
+        defer { monitor.stop() }
+        #expect(try #require(fakes.streams.first).ran)
     }
 
     @Test func linesBecomeUpdatesAndMalformedOnesAreSkipped() async throws {
@@ -340,16 +415,56 @@ private func pixelSize(_ data: Data) -> (Int, Int)? {
         #expect(command.launch.executableURL.path == "/usr/bin/perl")
         #expect(command.launch.arguments == [fakeResources.script.path, fakeResources.framework.path, "seek", "3000000"])
         #expect(command.launch.output == nil)
+        #expect(command.launch.environment == ["PATH": "/usr/bin:/bin"])
     }
 
     @Test func withoutTheAdapterNothingRuns() async {
         let fakes = FakeAdapterFactory()
-        let monitor = NowPlayingMonitor(resources: nil, processFactory: fakes.factory, callbackQueue: callbacks)
+        let monitor = NowPlayingMonitor(resources: nil, processFactory: fakes.factory, integrity: FakeIntegrity(),
+                                        callbackQueue: callbacks)
         #expect(!monitor.isAvailable)
         monitor.start { _ in }
         monitor.send(PlaybackCommand(action: .next))
         await settle(0.1)
         #expect(fakes.processes.isEmpty)
         monitor.stop()
+    }
+}
+
+@Suite struct SignatureCheckTests {
+    @Test func onlyDebugBuildsAcceptAnAppThatWasNeverSigned() {
+        for status in [errSecCSUnsigned, errSecCSResourcesNotFound, errSecCSResourcesNotSealed, errSecCSBadBundleFormat] {
+            #expect(BundleSignatureCheck.verdict(for: status, allowsUnsigned: true) == .unsignedDevelopmentBuild)
+            #expect(BundleSignatureCheck.verdict(for: status, allowsUnsigned: false) == .invalid(status))
+        }
+    }
+
+    @Test func aChangedAppIsRefusedEvenInDebugBuilds() {
+        for status in [errSecCSBadResource, errSecCSSignatureFailed, errSecCSResourcesInvalid] {
+            #expect(BundleSignatureCheck.verdict(for: status, allowsUnsigned: true) == .invalid(status))
+        }
+        #expect(BundleSignatureCheck.verdict(for: errSecSuccess, allowsUnsigned: false) == .valid)
+    }
+
+    @Test func theRealCheckReadsNestedCodeStrictly() {
+        let flags = BundleSignatureCheck.flags.rawValue
+        #expect(flags & kSecCSCheckNestedCode != 0)
+        #expect(flags & kSecCSStrictValidate != 0)
+    }
+
+    /// A signed system app passes; an app folder with nothing signed in it does not.
+    @Test func theRealCheckOnDisk() throws {
+        let calculator = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+        if FileManager.default.fileExists(atPath: calculator.path) {
+            #expect(BundleSignatureCheck.validate(calculator) == errSecSuccess)
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("bla-unsigned-\(UUID().uuidString)")
+        let app = folder.appendingPathComponent("Example.app/Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("#!/bin/sh\n".utf8).write(to: app.appendingPathComponent("Example"))
+        let status = BundleSignatureCheck.validate(folder.appendingPathComponent("Example.app"))
+        #expect(status != errSecSuccess)
+        #expect(BundleSignatureCheck.verdict(for: status, allowsUnsigned: false) == .invalid(status))
     }
 }

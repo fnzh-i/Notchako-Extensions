@@ -50,19 +50,26 @@ final class FakeNowPlayingMonitor: NowPlayingMonitoring, @unchecked Sendable {
     private(set) var stops = 0
     private(set) var commands: [PlaybackCommand] = []
     private var update: (@Sendable (NowPlayingUpdate) -> Void)?
+    private var problem: (@Sendable (NowPlayingProblem) -> Void)?
 
     var isAvailable: Bool { true }
     var isRunning: Bool { update != nil }
 
-    func start(_ update: @escaping @Sendable (NowPlayingUpdate) -> Void) {
+    func start(_ update: @escaping @Sendable (NowPlayingUpdate) -> Void,
+               problem: @escaping @Sendable (NowPlayingProblem) -> Void) {
         starts += 1
         self.update = update
+        self.problem = problem
     }
 
     func stop() {
         stops += 1
         update = nil
+        problem = nil
     }
+
+    /// Reports a problem as the real monitor would after a refused start.
+    func fail(_ value: NowPlayingProblem) { problem?(value) }
 
     func send(_ command: PlaybackCommand) { commands.append(command) }
 
@@ -147,11 +154,18 @@ final class RecordingDelegate: LiveAudioServiceDelegate {
 
 let testTeam = "ABCDE12345"
 
+let directHost = "dev.fnsh.notchako.direct"
+let appStoreHost = LiveAudioService.appStoreHostIdentifier
+
 /// Answers as if Notchako and the companion were both signed by `testTeam`.
+/// A peer allowed to be `hostIdentifier` is signed as that edition.
 struct TrustingInspector: ExtensionCodeInspecting {
+    var hostIdentifier = directHost
+
     func identity(ofPeer peer: ExtensionPeerCredentials, pin: ExtensionCodePin?) throws -> ExtensionCodeIdentity {
-        ExtensionCodeIdentity(bundleIdentifier: pin?.identifiers.sorted().first, teamIdentifier: pin?.team,
-                              signature: .certificate, satisfiesPinnedRequirement: pin != nil, userID: peer.userID)
+        let identifier = pin.flatMap { $0.identifiers.contains(hostIdentifier) ? hostIdentifier : $0.identifiers.sorted().first }
+        return ExtensionCodeIdentity(bundleIdentifier: identifier, teamIdentifier: pin?.team,
+                                     signature: .certificate, satisfiesPinnedRequirement: pin != nil, userID: peer.userID)
     }
     func identity(ofBundleAt url: URL, pin: ExtensionCodePin?) throws -> ExtensionCodeIdentity {
         ExtensionCodeIdentity(bundleIdentifier: pin?.identifiers.sorted().first, teamIdentifier: pin?.team,
@@ -234,10 +248,10 @@ final class RawHost: @unchecked Sendable {
     /// Connects to `server` and completes the handshake. With `reading`
     /// false nothing more is read until `startReading()`.
     static func connect(to server: ExtensionCompanionServer, capacity: Int = 64 * 1024,
-                        reading: Bool = true) async throws -> RawHost {
+                        reading: Bool = true, hostIdentifier: String = directHost) async throws -> RawHost {
         let (host, companion) = ExtensionInMemoryTransport.pair(capacity: capacity)
         server.accept(companion)
-        let hello = ExtensionHello(hostBundleIdentifier: "dev.fnsh.notchako.direct", hostVersion: ExtensionVersion(2, 0, 0),
+        let hello = ExtensionHello(hostBundleIdentifier: hostIdentifier, hostVersion: ExtensionVersion(2, 0, 0),
                                    apiVersions: 1...1)
         try await host.send(ExtensionFrameCodec.encode(ExtensionFrame(
             kind: .hello, session: ExtensionFrame.noSession, sequence: 1, topic: ExtensionHello.topic,
@@ -328,17 +342,21 @@ final class Harness {
     let delegate = RecordingDelegate()
     let directory: URL
     let service: LiveAudioService
+    /// The edition the connecting host announces and is signed as.
+    let hostIdentifier: String
 
     init(consent: Bool = true, synthetic: Bool = false, storedPermission: Bool? = nil, directory: URL? = nil,
-         socketDirectory: (() throws -> URL)? = nil) throws {
+         socketDirectory: (() throws -> URL)? = nil, hostIdentifier: String = directHost) throws {
         let folder = try directory ?? shortTemporaryDirectory()
         self.directory = folder
+        self.hostIdentifier = hostIdentifier
         preferences = InMemoryPreferenceStore(consent ? [CompanionSettings.Key.captureConsent: true] : [:])
         preferences.set(storedPermission, forKey: CompanionSettings.Key.systemPermission)
         var configuration = LiveAudioServiceConfiguration(
             loadManifest: { try packageManifest() },
             socketDirectory: socketDirectory ?? { folder },
-            validator: trustingValidator)
+            validator: ExtensionSecurityValidator(policy: .release,
+                                                  inspector: TrustingInspector(hostIdentifier: hostIdentifier)))
         #if DEBUG
         configuration.isSynthetic = synthetic
         #endif
@@ -352,7 +370,8 @@ final class Harness {
     /// Starts listening and connects a raw host.
     func connect(capacity: Int = 64 * 1024, reading: Bool = true) async throws -> RawHost {
         if service.companionServer == nil { service.start() }
-        let host = try await RawHost.connect(to: server, capacity: capacity, reading: reading)
+        let host = try await RawHost.connect(to: server, capacity: capacity, reading: reading,
+                                             hostIdentifier: hostIdentifier)
         _ = await eventually { self.service.isHostConnected }
         return host
     }

@@ -23,7 +23,10 @@ extension AudioLevelMonitor: LevelMonitoring {}
 /// What plays in any app, through the MediaRemote adapter (`NowPlayingMonitor`).
 public protocol NowPlayingMonitoring: AnyObject {
     var isAvailable: Bool { get }
-    func start(_ update: @escaping @Sendable (NowPlayingUpdate) -> Void)
+    /// `problem` hears when the adapter could not be started (a failed
+    /// signature check of the app, or a process that did not start).
+    func start(_ update: @escaping @Sendable (NowPlayingUpdate) -> Void,
+               problem: @escaping @Sendable (NowPlayingProblem) -> Void)
     /// Ends the adapter process.
     func stop()
     func send(_ command: PlaybackCommand)

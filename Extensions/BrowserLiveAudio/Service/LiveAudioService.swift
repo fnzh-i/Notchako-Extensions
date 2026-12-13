@@ -48,6 +48,10 @@ public final class LiveAudioService {
     public static let commandTopics: Set<String> = ExtensionKitTopics.commands.union([
         AudioCaptureCommand.topic, NowPlayingSubscription.topic, PlaybackCommand.topic,
     ])
+    /// The bundle identifier of the App Store edition. That edition only asks
+    /// for levels (owner decision: its now playing stays as shipped), so the
+    /// adapter never runs for it, even if such a host asked.
+    public nonisolated static let appStoreHostIdentifier = "dev.fnsh.notchako"
     /// Level-rate caps, in readings per second.
     public static let lowPowerRate = 15
     public static let seriousThermalRate = 10
@@ -62,6 +66,8 @@ public final class LiveAudioService {
     public private(set) var captureState: AudioLevelMonitor.State = .stopped
     /// The now-playing adapter is running for Notchako.
     public private(set) var isFollowingNowPlaying = false
+    /// Why the adapter is not running although Notchako asked for now playing.
+    public private(set) var nowPlayingProblem: NowPlayingProblem?
     /// The app that plays, while now playing is followed.
     public private(set) var playingApplication: PlayingApplication?
     public private(set) var isPlaying = false
@@ -295,6 +301,18 @@ public final class LiveAudioService {
 
     private var hostIsConnected: Bool { server?.isHostConnected == true }
 
+    /// False for the App Store edition, told apart by the identifier it
+    /// announced and by the one its signature carries.
+    private var hostMayUseNowPlaying: Bool {
+        guard let host = server?.host else { return false }
+        return Self.mayUseNowPlaying(announced: host.hello.hostBundleIdentifier,
+                                     signed: host.identity.bundleIdentifier)
+    }
+
+    nonisolated static func mayUseNowPlaying(announced: String, signed: String?) -> Bool {
+        announced != appStoreHostIdentifier && signed != appStoreHostIdentifier
+    }
+
     private func handle(_ command: ExtensionCommand) {
         guard let server, !stopped, !quitRequested else { return }
         switch command.topic {
@@ -309,11 +327,15 @@ public final class LiveAudioService {
         case NowPlayingSubscription.topic:
             guard let subscription = server.decode(command, as: NowPlayingSubscription.self) else { return }
             guard hostIsConnected else { return }
+            guard hostMayUseNowPlaying else {
+                log.notice("Now playing is not offered to the App Store edition")
+                return
+            }
             nowPlayingWanted = subscription.enabled
             applyNowPlaying()
         case PlaybackCommand.topic:
             guard let playback = server.decode(command, as: PlaybackCommand.self) else { return }
-            guard hostIsConnected else { return }
+            guard hostIsConnected, hostMayUseNowPlaying else { return }
             nowPlayingMonitor.send(playback)
         default:
             break
@@ -546,10 +568,13 @@ public final class LiveAudioService {
             nowPlayingGeneration += 1
             lastNowPlaying = nil
             lastArtworkID = nil
+            nowPlayingProblem = nil
             let generation = nowPlayingGeneration
-            nowPlayingMonitor.start { [weak self] update in
+            nowPlayingMonitor.start({ [weak self] update in
                 Self.onMain { self?.nowPlayingChanged(update, generation: generation) }
-            }
+            }, problem: { [weak self] problem in
+                Self.onMain { self?.nowPlayingFailed(problem, generation: generation) }
+            })
         } else if !wanted, isFollowingNowPlaying {
             isFollowingNowPlaying = false
             nowPlayingGeneration += 1
@@ -558,8 +583,18 @@ public final class LiveAudioService {
             lastArtworkID = nil
             playingApplication = nil
             isPlaying = false
+            if nowPlayingProblem != nil {
+                nowPlayingProblem = nil
+                publishStatus()
+            }
         }
         updateIdleTimer()
+    }
+
+    private func nowPlayingFailed(_ problem: NowPlayingProblem, generation: Int) {
+        guard generation == nowPlayingGeneration, isFollowingNowPlaying else { return }
+        nowPlayingProblem = problem
+        publishStatus()
     }
 
     private func nowPlayingChanged(_ update: NowPlayingUpdate, generation: Int) {
@@ -600,6 +635,16 @@ public final class LiveAudioService {
 
         if suspendedByHost {
             return ExtensionStatusReport(state: .suspended, permissions: permissions, detail: "suspendedByHost")
+        }
+        switch nowPlayingProblem {
+        case .untrustedApp:
+            return ExtensionStatusReport(state: .error, permissions: permissions, detail: "nowPlayingUntrusted",
+                                         message: "Browser Live Audio failed its own signature check. Reinstall it.")
+        case .helperDidNotStart:
+            return ExtensionStatusReport(state: .error, permissions: permissions, detail: "nowPlayingFailed",
+                                         message: "Now playing could not start.")
+        case nil:
+            break
         }
         guard captureRequest != nil else {
             return ExtensionStatusReport(state: .ready, permissions: permissions)

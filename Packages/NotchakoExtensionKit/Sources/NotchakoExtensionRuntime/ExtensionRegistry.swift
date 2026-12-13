@@ -113,7 +113,12 @@ public final class ExtensionRegistry: Sendable {
             record.lifecycle.compatibility = discovery.compatibility
             record.location = discovery.location
             record.manifest = discovery.manifest
-            if record.lastError == .notInstalled || record.lastError?.isTrustFailure == true { record.lastError = nil }
+            // A process in the app's place on its socket is not about the app on
+            // disk; that failure stays until a connection succeeds.
+            if record.lastError == .notInstalled
+                || (record.lastError?.isTrustFailure == true && record.lastError != .untrusted(.unexpectedPeer)) {
+                record.lastError = nil
+            }
         }
     }
 

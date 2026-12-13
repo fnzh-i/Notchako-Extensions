@@ -120,11 +120,14 @@ private let environment = ["NOTCHAKO_EXTENSION_IPC_DIR": "/tmp/nkh-test"]
         #expect(NotchWhoHarness.appIdleDelay == NotchWhoService.idleQuitDelay)
     }
 
-    @Test func onlyTheIdleWaitIsShortened() {
-        let clock = IdleDelayClock(idleDelay: 1.5, serviceDelay: 20)
-        #expect(clock.adjusted(20) == 1.5)
-        #expect(clock.adjusted(30) == 30)
-        #expect(clock.adjusted(1.6) == 1.6)
+    @MainActor
+    @Test func theHarnessHandsItsDelayToTheService() throws {
+        #if DEBUG
+        let options = try NotchWhoHarness.Options(arguments: ["--idle-delay", "1.5"],
+                                                  environment: ["NOTCHAKO_EXTENSION_IPC_DIR": NSTemporaryDirectory()])
+        let harness = NotchWhoHarness(options: options, log: HarnessLog(tool: "test"))
+        #expect(harness.serviceIdleQuitDelay == 1.5)
+        #endif
     }
 
     @Test func cameraRequestPlaysAUserWhoAgrees() async {
@@ -134,5 +137,23 @@ private let environment = ["NOTCHAKO_EXTENSION_IPC_DIR": "/tmp/nkh-test"]
         let denied = FixedCameraAuthorization(.denied)
         #expect(await denied.requestAccess() == false)
         #expect(denied.status() == .denied)
+    }
+}
+
+@Suite struct LogTests {
+    @Test func everyLineEndsWithItsTime() {
+        let log = HarnessLog(tool: "liveaudio-harness", clock: { Date(timeIntervalSince1970: 1_797_154_867.25) })
+        #expect(log.line("host-connected", []) == "liveaudio-harness host-connected t=2026-12-13T09:41:07.250Z\n")
+        #expect(log.line("capture", ["state=running"])
+            == "liveaudio-harness capture state=running t=2026-12-13T09:41:07.250Z\n")
+    }
+
+    @Test func launchToHandshakeCanBeReadFromTwoLines() throws {
+        let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        let launched = Date(timeIntervalSince1970: 1_797_154_867.25)
+        let connected = launched.addingTimeInterval(0.375)
+        let first = try format.parse(HarnessLog.timestamp(launched))
+        let second = try format.parse(HarnessLog.timestamp(connected))
+        #expect(abs(second.timeIntervalSince(first) - 0.375) < 0.001)
     }
 }

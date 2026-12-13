@@ -47,7 +47,8 @@ public protocol NotchWhoServiceDelegate: AnyObject {
 @Observable
 @MainActor
 public final class NotchWhoService {
-    /// How long the app stays with no host, no window and no session before it quits.
+    /// How long the app stays with no host, no window and no session before it
+    /// quits (architecture section 9). The default for `idleQuitDelay`.
     public static let idleQuitDelay: TimeInterval = 20
     /// The longest lifetime the kit lets an activity ask for.
     public static let activityTimeToLive = ExtensionActivityRequest.maximumTimeToLive
@@ -85,6 +86,8 @@ public final class NotchWhoService {
     @ObservationIgnored private let validator: ExtensionSecurityValidator
     @ObservationIgnored private let socketDirectory: (ExtensionSecurityValidator) throws -> URL
     @ObservationIgnored let clock: any ExtensionClock
+    /// This service's quit delay; `NotchWhoService.idleQuitDelay` unless a check asks for a shorter one.
+    @ObservationIgnored public let idleQuitDelay: TimeInterval
     @ObservationIgnored private let connectionOptions: ExtensionConnectionOptions
     @ObservationIgnored private let log = Logger(subsystem: "dev.fnsh.notchwho", category: "service")
 
@@ -120,13 +123,15 @@ public final class NotchWhoService {
     ///   - validator: decides which hosts are trusted.
     ///   - socketDirectory: where the socket lives; defaults to the team's shared folder.
     ///   - clock: drives the renewal, result-hold and quit timers.
+    ///   - idleQuitDelay: how long to wait with nothing to do before quitting.
     public init(engine: any NotchWhoEngineControlling,
                 camera: any CameraAuthorizing = SystemCameraAuthorization(),
                 manifest: @escaping () throws -> ExtensionManifest = NotchWhoService.bundledManifest,
                 validator: ExtensionSecurityValidator = NotchWhoService.defaultValidator(),
                 socketDirectory: @escaping (ExtensionSecurityValidator) throws -> URL = NotchWhoService.defaultSocketDirectory,
                 clock: any ExtensionClock = ExtensionSystemClock(),
-                connectionOptions: ExtensionConnectionOptions = ExtensionConnectionOptions()) {
+                connectionOptions: ExtensionConnectionOptions = ExtensionConnectionOptions(),
+                idleQuitDelay: TimeInterval = NotchWhoService.idleQuitDelay) {
         self.engine = engine
         self.camera = camera
         loadManifest = manifest
@@ -134,6 +139,7 @@ public final class NotchWhoService {
         self.socketDirectory = socketDirectory
         self.clock = clock
         self.connectionOptions = connectionOptions
+        self.idleQuitDelay = max(0, idleQuitDelay)
         cameraPermission = camera.status()
     }
 
@@ -525,8 +531,9 @@ public final class NotchWhoService {
         }
         guard idleTimer == nil else { return }
         let clock = clock
+        let delay = idleQuitDelay
         idleTimer = Task { @MainActor [weak self] in
-            do { try await clock.sleep(for: Self.idleQuitDelay) } catch { return }
+            do { try await clock.sleep(for: delay) } catch { return }
             guard let self, !Task.isCancelled else { return }
             self.idleTimer = nil
             self.requestQuit()

@@ -16,9 +16,10 @@ public struct AdapterResources: Equatable, Sendable {
     }
 
     /// Finds the adapter inside the app (Contents/Resources and
-    /// Contents/Frameworks), or in the project folder when running a
-    /// development build: Vendor/mediaremote-adapter/bin for the script and
-    /// build/ for the framework built by Scripts/build-adapter.sh.
+    /// Contents/Frameworks). Debug builds also look in the project folder:
+    /// Vendor/mediaremote-adapter/bin for the script and build/ for the
+    /// framework built by Scripts/build-adapter.sh. Release builds never run
+    /// an adapter from outside the signed app.
     public static func locate(bundle: Bundle = .main,
                               fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) })
         -> AdapterResources? {
@@ -34,6 +35,7 @@ public struct AdapterResources: Equatable, Sendable {
             candidates.append(AdapterResources(script: resourceURL.appendingPathComponent(scriptName),
                                                framework: frameworksURL.appendingPathComponent(frameworkName)))
         }
+        #if DEBUG
         var dir = executableURL?.deletingLastPathComponent()
         for _ in 0..<6 {
             guard let d = dir else { break }
@@ -42,6 +44,7 @@ public struct AdapterResources: Equatable, Sendable {
                 framework: d.appendingPathComponent("build/\(frameworkName)")))
             dir = d.deletingLastPathComponent()
         }
+        #endif
         return candidates
     }
 }

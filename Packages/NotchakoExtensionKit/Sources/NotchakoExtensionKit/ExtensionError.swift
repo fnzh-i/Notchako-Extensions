@@ -16,6 +16,14 @@ public enum ExtensionError: Error, Equatable, Sendable {
         case hostUnsigned
         /// The peer's identity could not be read from the connection.
         case peerUnavailable
+        /// Release builds only: the signature does not turn on the hardened runtime.
+        case hardenedRuntimeMissing
+        /// Release builds only: the signature has the `get-task-allow`
+        /// entitlement, so any process of the user could attach to it.
+        case debuggable
+        /// The app on disk passed, but the process answering on its socket did
+        /// not: something else is in the extension's place.
+        case unexpectedPeer
     }
 
     public enum Operation: String, Equatable, Sendable, CaseIterable {
@@ -88,6 +96,9 @@ extension ExtensionError: LocalizedError {
             case .identifierNotAllowed: "This app is not an approved Notchako extension."
             case .hostUnsigned: "This build of Notchako is not signed, so it cannot verify extensions."
             case .peerUnavailable: "The extension's identity could not be verified."
+            case .hardenedRuntimeMissing: "The extension was not signed with the hardened runtime."
+            case .debuggable: "The extension was signed as a debug build."
+            case .unexpectedPeer: "Another app answered in place of the extension."
             }
         case .incompatible:
             "The extension and this version of Notchako cannot work together."

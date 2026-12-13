@@ -220,6 +220,25 @@ struct QuitRuleTests {
         await harness.tearDown()
     }
 
+    @Test func theDelayDefaultsToTwentySeconds() {
+        #expect(NotchWhoService.idleQuitDelay == 20)
+        #expect(Harness().service.idleQuitDelay == 20)
+    }
+
+    @Test func aShorterDelayCanBeGiven() async throws {
+        let harness = Harness(idleQuitDelay: 1.5)
+        #expect(harness.service.idleQuitDelay == 1.5)
+        harness.start()
+        #expect(harness.service.isWaitingToQuit)
+        await settle()
+        harness.clock.advance(by: 1.4)
+        await settle()
+        #expect(harness.delegate.quitRequests == 0)
+        harness.clock.advance(by: 0.1)
+        #expect(await eventually { harness.delegate.quitRequests == 1 })
+        await harness.tearDown()
+    }
+
     @Test func eachReasonStopsTheTimer() async throws {
         let harness = Harness()
         harness.start()

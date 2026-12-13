@@ -75,7 +75,7 @@ public final class NotchWhoHarness: NotchWhoServiceDelegate {
             manifest: { try HarnessManifest.load(manifest) },
             validator: HarnessTrust.validator(allowing: options.common.allowedHosts),
             socketDirectory: { _ in directory },
-            clock: IdleDelayClock(idleDelay: options.common.idleDelay, serviceDelay: NotchWhoService.idleQuitDelay))
+            idleQuitDelay: options.common.idleDelay)
     }
     #endif
 
@@ -121,6 +121,9 @@ public final class NotchWhoHarness: NotchWhoServiceDelegate {
         log.emit("listening", "socket=\(socket)")
         if options.common.launchMode == .settings { log.emit("window-requested", "screen=settings") }
     }
+
+    /// The quit delay the service was given (`--idle-delay`).
+    var serviceIdleQuitDelay: TimeInterval { service.idleQuitDelay }
 
     // MARK: NotchWhoServiceDelegate
 

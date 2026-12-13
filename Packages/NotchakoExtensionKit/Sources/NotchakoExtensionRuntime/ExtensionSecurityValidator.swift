@@ -24,14 +24,25 @@ public struct ExtensionCodeIdentity: Equatable, Sendable {
     public var satisfiesPinnedRequirement: Bool
     /// The process owner, for a running peer. `nil` for code on disk.
     public var userID: uid_t?
+    /// The signature turns on the hardened runtime (`codesign --options runtime`).
+    public var hasHardenedRuntime: Bool
+    /// The signature carries `com.apple.security.get-task-allow`, as debug
+    /// builds do: another process of the user may attach to it and change it.
+    public var allowsDebugging: Bool
 
+    /// `ExtensionSecurityInspector` always reads the last two from the
+    /// signature. Their defaults describe a distribution build, so identities
+    /// made by hand (fakes in tests) keep meaning what they did before.
     public init(bundleIdentifier: String?, teamIdentifier: String?, signature: Signature,
-                satisfiesPinnedRequirement: Bool, userID: uid_t? = nil) {
+                satisfiesPinnedRequirement: Bool, userID: uid_t? = nil,
+                hasHardenedRuntime: Bool = true, allowsDebugging: Bool = false) {
         self.bundleIdentifier = bundleIdentifier
         self.teamIdentifier = teamIdentifier
         self.signature = signature
         self.satisfiesPinnedRequirement = satisfiesPinnedRequirement
         self.userID = userID
+        self.hasHardenedRuntime = hasHardenedRuntime
+        self.allowsDebugging = allowsDebugging
     }
 }
 
@@ -104,7 +115,8 @@ public enum ExtensionCodeRequirement {
 /// Who may be on the other end. Release builds have exactly one policy.
 public enum ExtensionTrustPolicy: Equatable, Sendable {
     /// Same team as this process, an allowed identifier, and a signature that
-    /// chains to Apple and pins both. A process without a team trusts no one.
+    /// chains to Apple and pins both, with the hardened runtime on and no
+    /// `get-task-allow`. A process without a team trusts no one.
     case release
     #if DEBUG
     /// Debug builds only: same user, an allowed identifier when the peer has
@@ -140,6 +152,10 @@ public enum ExtensionTrustPolicy: Equatable, Sendable {
         }
         guard identity.teamIdentifier == ownTeamIdentifier else { return .teamMismatch }
         guard identity.satisfiesPinnedRequirement else { return .invalidSignature }
+        // Without these another process of the same user could inject code into
+        // the peer or attach to it, and speak with its signature.
+        guard identity.hasHardenedRuntime else { return .hardenedRuntimeMissing }
+        guard !identity.allowsDebugging else { return .debuggable }
         return nil
     }
 
@@ -302,20 +318,28 @@ public struct ExtensionSecurityInspector: ExtensionCodeInspecting {
         return ExtensionCodeRequirement.compile(identifier: identifier, team: pin.team)
     }
 
+    private static let getTaskAllow = "com.apple.security.get-task-allow"
+
     /// Reads what the signature claims, without trusting it yet.
     private static func signingIdentity(of code: SecStaticCode) -> ExtensionCodeIdentity {
         var information: CFDictionary?
-        let status = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information)
+        // Requirement information brings the entitlements along.
+        let flags = SecCSFlags(rawValue: kSecCSSigningInformation | kSecCSRequirementInformation)
+        let status = SecCodeCopySigningInformation(code, flags, &information)
         guard status == errSecSuccess, let dictionary = information as? [String: Any],
               let identifier = dictionary[kSecCodeInfoIdentifier as String] as? String else {
             return ExtensionCodeIdentity(bundleIdentifier: nil, teamIdentifier: nil, signature: .unsigned,
                                          satisfiesPinnedRequirement: false)
         }
-        let flags = (dictionary[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
-        let adHoc = flags & SecCodeSignatureFlags.adhoc.rawValue != 0
+        let codeFlags = (dictionary[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
+        let adHoc = codeFlags & SecCodeSignatureFlags.adhoc.rawValue != 0
+        let entitlements = dictionary[kSecCodeInfoEntitlementsDict as String] as? [String: Any]
+        let debuggable = (entitlements?[getTaskAllow] as? Bool) ?? (entitlements?[getTaskAllow] as? NSNumber)?.boolValue ?? false
         return ExtensionCodeIdentity(bundleIdentifier: identifier,
                                      teamIdentifier: dictionary[kSecCodeInfoTeamIdentifier as String] as? String,
                                      signature: adHoc ? .adHoc : .certificate,
-                                     satisfiesPinnedRequirement: false)
+                                     satisfiesPinnedRequirement: false,
+                                     hasHardenedRuntime: codeFlags & SecCodeSignatureFlags.runtime.rawValue != 0,
+                                     allowsDebugging: debuggable)
     }
 }

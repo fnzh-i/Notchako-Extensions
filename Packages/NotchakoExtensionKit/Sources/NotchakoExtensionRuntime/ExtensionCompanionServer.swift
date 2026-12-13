@@ -65,9 +65,24 @@ public final class ExtensionCompanionServer: Sendable {
 
     /// Binds the socket and starts accepting. Throws
     /// `ExtensionSocketError.alreadyListening` when another copy is running,
-    /// which is the companion's cue to hand over and quit.
+    /// which is the companion's cue to hand over and quit, and
+    /// `.socketOccupiedByUntrustedProcess` when whatever listens on the socket
+    /// is not signed like this app, which the companion should report.
     public func start() throws {
-        let listener = try ExtensionSocketListener(directory: directory, socketName: socketName)
+        let validator = validator
+        let ownIdentifier = (try? validator.inspector.identityOfCurrentProcess())?.bundleIdentifier ?? manifest.id.rawValue
+        let listener = try ExtensionSocketListener(directory: directory, socketName: socketName) { occupant in
+            do {
+                try validator.validatePeer(occupant, allowedIdentifiers: [ownIdentifier])
+                return true
+            } catch ExtensionError.untrusted(.hostUnsigned) {
+                // Without a team of its own this copy cannot judge anyone, and
+                // cannot serve a host either; treat it as the usual second copy.
+                return true
+            } catch {
+                return false
+            }
+        }
         let accepted = state.withLock { state -> Bool in
             guard !state.stopped, state.listener == nil else { return false }
             state.listener = listener

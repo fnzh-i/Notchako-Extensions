@@ -259,14 +259,14 @@ final class Harness {
     private var hostTransport: ExtensionInMemoryTransport?
     private var reader: Task<Void, Never>?
 
-    init(camera: ExtensionPermissionStatus = .granted,
+    init(camera: ExtensionPermissionStatus = .granted, idleQuitDelay: TimeInterval = NotchWhoService.idleQuitDelay,
          configure: (FakeEngine) -> Void = { _ in }) {
         self.camera = FakeCamera(camera)
         configure(engine)
         service = NotchWhoService(engine: engine, camera: self.camera, manifest: { try packageManifest() },
                                   validator: trustingValidator,
                                   socketDirectory: { _ in URL(fileURLWithPath: "/nonexistent", isDirectory: true) },
-                                  clock: clock)
+                                  clock: clock, idleQuitDelay: idleQuitDelay)
         service.delegate = delegate
         service.onSend = { [weak self] event in self?.sent.append(event) }
     }

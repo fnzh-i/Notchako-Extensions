@@ -28,7 +28,8 @@ public final class SyntheticNowPlayingMonitor: NowPlayingMonitoring, @unchecked 
 
     public var isAvailable: Bool { true }
 
-    public func start(_ update: @escaping @Sendable (NowPlayingUpdate) -> Void) {
+    public func start(_ update: @escaping @Sendable (NowPlayingUpdate) -> Void,
+                      problem: @escaping @Sendable (NowPlayingProblem) -> Void = { _ in }) {
         let info = state.withLock { state -> NowPlayingInfo in
             state.update = update
             state.info.timestamp = Date()

@@ -15,6 +15,10 @@ public enum ExtensionSocketError: Error, Equatable, Sendable {
     case pathOccupied(String)
     /// Another copy is already listening on this socket.
     case alreadyListening
+    /// A process that failed the listener's trust check is listening on this
+    /// socket. The companion should say so rather than quit as if it were
+    /// another copy of itself.
+    case socketOccupiedByUntrustedProcess
     /// No socket file, or nothing accepting on it.
     case nothingListening
     case system(call: String, code: Int32)
@@ -23,6 +27,7 @@ public enum ExtensionSocketError: Error, Equatable, Sendable {
         switch self {
         case .nothingListening: .connectionFailed("The extension is not running.")
         case .alreadyListening: .unavailable("Another copy of the extension is already running.")
+        case .socketOccupiedByUntrustedProcess: .unavailable("Another app is using this extension's socket.")
         default: .connectionFailed(localizedDescription)
         }
     }
@@ -35,6 +40,7 @@ extension ExtensionSocketError: LocalizedError {
         case .unsafeDirectory(let reason): "The socket folder is not safe to use: \(reason)."
         case .pathOccupied(let reason): "The socket path is in use: \(reason)."
         case .alreadyListening: "Another copy is already listening on this socket."
+        case .socketOccupiedByUntrustedProcess: "An app that is not a trusted copy is listening on this socket."
         case .nothingListening: "Nothing is listening on this socket."
         case .system(let call, let code): "\(call) failed: \(String(cString: strerror(code)))."
         }
@@ -386,29 +392,60 @@ private final class DescriptorCloser: @unchecked Sendable {
 
 // MARK: - Listener
 
-/// The companion's listening socket. It is also the single-instance lock: a
-/// second copy that finds a live socket fails with `.alreadyListening`.
+/// The companion's listening socket, and the single-instance lock.
+///
+/// `<socketName>.lock` next to the socket is held with `flock` from before the
+/// socket is probed, cleared or bound until `close`, so two copies starting
+/// at once cannot both decide the socket is stale. A second copy that finds a
+/// live, trusted listener fails with `.alreadyListening`; one that finds an
+/// untrusted listener fails with `.socketOccupiedByUntrustedProcess`.
 public final class ExtensionSocketListener: @unchecked Sendable {
+    /// How long a copy waits for another one that holds the lock but is not
+    /// listening yet (it is between taking the lock and `listen`).
+    static let lockWait: Duration = .seconds(2)
+
     public let path: String
 
     private let fd: Int32
+    private let lockFD: Int32
     private let queue = DispatchQueue(label: "dev.fnsh.notchako.extension.listener")
     private let identity: (device: dev_t, inode: ino_t)
     // Touched only on `queue`.
     private var source: DispatchSourceRead?
     private var closed = false
 
-    /// Prepares the folder, clears a stale socket file, binds `0600` and listens.
-    public init(directory: URL, socketName: String) throws {
+    /// Prepares the folder, takes the lock, clears a stale socket file, binds
+    /// `0600` and listens. A listener already on the path counts as another
+    /// copy without any check; companions use the variant with a check.
+    public convenience init(directory: URL, socketName: String) throws {
+        try self.init(directory: directory, socketName: socketName, isTrustedOccupant: nil)
+    }
+
+    /// - Parameter isTrustedOccupant: asked about a process found listening on
+    ///   the path already. `true` means it is another copy of this app
+    ///   (`.alreadyListening`); `false` gives `.socketOccupiedByUntrustedProcess`.
+    ///   `nil` trusts any listener.
+    public init(directory: URL, socketName: String,
+                isTrustedOccupant: ((ExtensionPeerCredentials) -> Bool)?) throws {
         let path = try ExtensionSocketDirectory.socketPath(in: directory, socketName: socketName)
         let address = try ExtensionSocketAddress(path)
         try ExtensionSocketDirectory.prepare(directory)
-        try Self.clearStaleSocket(at: path)
+        let judge: (ExtensionPeerCredentials) -> Bool = isTrustedOccupant ?? { _ in true }
+        let lockFD = try Self.takeLock(directory.appendingPathComponent("\(socketName).lock", isDirectory: false).path,
+                                       socketPath: path, isTrustedOccupant: judge)
 
-        let fd = try newSocket()
+        let fd: Int32
+        do {
+            try Self.clearStaleSocket(at: path, isTrustedOccupant: judge)
+            fd = try newSocket()
+        } catch {
+            Darwin.close(lockFD)
+            throw error
+        }
         do {
             guard address.withSockaddr({ bind(fd, $0, $1) }) == 0 else {
-                throw errno == EADDRINUSE ? ExtensionSocketError.alreadyListening
+                // Under the lock only a process that ignores it can be here first.
+                throw errno == EADDRINUSE || errno == EEXIST ? ExtensionSocketError.alreadyListening
                     : ExtensionSocketError.system(call: "bind", code: errno)
             }
             guard chmod(path, 0o600) == 0 else { throw ExtensionSocketError.system(call: "chmod", code: errno) }
@@ -419,14 +456,56 @@ public final class ExtensionSocketListener: @unchecked Sendable {
             try configure(fd, nonBlocking: true)
         } catch {
             Darwin.close(fd)
+            Darwin.close(lockFD)
             throw error
         }
         self.fd = fd
+        self.lockFD = lockFD
         self.path = path
     }
 
+    /// Opens and locks the lock file. When another copy holds it, whoever
+    /// answers on the socket decides; a holder that never starts listening
+    /// within `lockWait` still counts as another copy.
+    private static func takeLock(_ lockPath: String, socketPath: String,
+                                 isTrustedOccupant: (ExtensionPeerCredentials) -> Bool) throws -> Int32 {
+        let lockFD = open(lockPath, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
+        guard lockFD >= 0 else {
+            if errno == ELOOP { throw ExtensionSocketError.pathOccupied("the lock file is a symbolic link") }
+            throw ExtensionSocketError.system(call: "open", code: errno)
+        }
+        do {
+            guard fchmod(lockFD, 0o600) == 0 else { throw ExtensionSocketError.system(call: "fchmod", code: errno) }
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: lockWait)
+            while flock(lockFD, LOCK_EX | LOCK_NB) != 0 {
+                guard errno == EWOULDBLOCK || errno == EINTR else { throw ExtensionSocketError.system(call: "flock", code: errno) }
+                if let occupant = liveOccupant(at: socketPath) {
+                    throw isTrustedOccupant(occupant) ? ExtensionSocketError.alreadyListening
+                        : ExtensionSocketError.socketOccupiedByUntrustedProcess
+                }
+                guard clock.now < deadline else { throw ExtensionSocketError.alreadyListening }
+                usleep(5_000)
+            }
+            return lockFD
+        } catch {
+            Darwin.close(lockFD)
+            throw error
+        }
+    }
+
+    /// The process accepting on `path`, if any.
+    private static func liveOccupant(at path: String) -> ExtensionPeerCredentials? {
+        guard let probe = try? ExtensionSocketTransport.connect(to: path) else { return nil }
+        defer { probe.close() }
+        return probe.peer
+    }
+
     deinit {
-        if source == nil, !closed { Darwin.close(fd) }
+        if !closed {
+            if source == nil { Darwin.close(fd) }
+            Darwin.close(lockFD)
+        }
     }
 
     /// Hands every accepted connection to `handler`, on a private queue.
@@ -462,12 +541,16 @@ public final class ExtensionSocketListener: @unchecked Sendable {
                 unlink(path)
             }
             if let source { source.cancel() } else { Darwin.close(fd) }
+            // The lock goes last, so the next copy finds the socket gone.
+            // The lock file stays: removing it would let two copies lock two different files.
+            Darwin.close(lockFD)
         }
     }
 
     /// A socket file left by a copy that crashed is removed, but only when it
     /// is a socket, belongs to this user and nobody answers on it.
-    static func clearStaleSocket(at path: String) throws {
+    static func clearStaleSocket(at path: String,
+                                 isTrustedOccupant: (ExtensionPeerCredentials) -> Bool = { _ in true }) throws {
         var info = stat()
         guard lstat(path, &info) == 0 else {
             if errno == ENOENT { return }
@@ -477,8 +560,10 @@ public final class ExtensionSocketListener: @unchecked Sendable {
         guard info.st_uid == geteuid() else { throw ExtensionSocketError.pathOccupied("it belongs to another user") }
         do {
             let probe = try ExtensionSocketTransport.connect(to: path)
+            let occupant = probe.peer
             probe.close()
-            throw ExtensionSocketError.alreadyListening
+            throw isTrustedOccupant(occupant) ? ExtensionSocketError.alreadyListening
+                : ExtensionSocketError.socketOccupiedByUntrustedProcess
         } catch ExtensionSocketError.nothingListening {
             guard unlink(path) == 0 || errno == ENOENT else { throw ExtensionSocketError.system(call: "unlink", code: errno) }
         }

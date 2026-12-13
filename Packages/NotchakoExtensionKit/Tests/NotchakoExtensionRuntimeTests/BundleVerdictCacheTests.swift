@@ -123,13 +123,97 @@ final class BundleVerdictCacheTests: XCTestCase {
         var expected = 1
         for file in ["Contents/Info.plist", "Contents/MacOS/Test", "Contents/_CodeSignature/CodeResources"] {
             let url = app.appendingPathComponent(file)
-            // Same size, new file: only the file identity and times differ.
+            // Same size, same bytes, new file: only the file identity differs.
             try Data(contentsOf: url).write(to: url, options: .atomic)
             try validate(validator, app)
             try validate(validator, app)
             expected += 1
             XCTAssertEqual(counter.bundleChecks.value, expected, file)
         }
+    }
+
+    func testNewDatesAloneKeepTheVerdict() throws {
+        // The fingerprint reads no file dates (they are a required-reason API
+        // outside this app's containers), so touching files changes nothing.
+        let app = try makeSignedLookingBundle(in: root)
+        let counter = CountingInspector()
+        let validator = ExtensionSecurityValidator(policy: .release, inspector: counter.inspector)
+        try validate(validator, app)
+        let later = [timespec(tv_sec: 2_000_000_000, tv_nsec: 0), timespec(tv_sec: 2_000_000_000, tv_nsec: 0)]
+        for file in ["", "Contents", "Contents/MacOS", "Contents/Info.plist", "Contents/MacOS/Test",
+                     "Contents/_CodeSignature/CodeResources"] {
+            XCTAssertEqual(utimensat(AT_FDCWD, app.appendingPathComponent(file).path, later, 0), 0, file)
+        }
+        try validate(validator, app)
+        XCTAssertEqual(counter.bundleChecks.value, 1)
+    }
+
+    func testAnInPlaceEditOfTheSealedFilesIsCheckedAgain() throws {
+        let app = try makeSignedLookingBundle(in: root)
+        let counter = CountingInspector()
+        let validator = ExtensionSecurityValidator(policy: .release, inspector: counter.inspector)
+        try validate(validator, app)
+        var expected = 1
+        for file in ["Contents/_CodeSignature/CodeResources", "Contents/Info.plist"] {
+            // Same file, same size, different bytes.
+            let handle = try FileHandle(forWritingTo: app.appendingPathComponent(file))
+            try handle.write(contentsOf: Data(" ".utf8))
+            try handle.close()
+            try validate(validator, app)
+            try validate(validator, app)
+            expected += 1
+            XCTAssertEqual(counter.bundleChecks.value, expected, file)
+        }
+    }
+
+    func testAVerdictExpiresAfterItsMaximumAge() throws {
+        let app = try makeSignedLookingBundle(in: root)
+        let counter = CountingInspector()
+        let clock = ManualClock()
+        let cache = ExtensionBundleVerdictCache(clock: clock)
+        XCTAssertEqual(cache.maximumAge, 600)
+        let validator = ExtensionSecurityValidator(policy: .release, inspector: counter.inspector, bundleVerdicts: cache)
+        try validate(validator, app)
+        // A sealed resource edited in place keeps every fingerprinted file as it was.
+        let manifest = app.appendingPathComponent("Contents/Resources/manifest.json")
+        let handle = try FileHandle(forWritingTo: manifest)
+        try handle.write(contentsOf: Data(" ".utf8))
+        try handle.close()
+        clock.advance(by: 599)
+        try validate(validator, app)
+        XCTAssertEqual(counter.bundleChecks.value, 1)
+        clock.advance(by: 1)
+        try validate(validator, app)
+        XCTAssertEqual(counter.bundleChecks.value, 2, "Ten minutes on, the check is a full one again.")
+        try validate(validator, app)
+        XCTAssertEqual(counter.bundleChecks.value, 2, "And the fresh verdict is kept.")
+    }
+
+    func testAnExpiredVerdictNoLongerHidesAFailingCheck() throws {
+        let app = try makeSignedLookingBundle(in: root)
+        let counter = CountingInspector()
+        let clock = ManualClock()
+        let cache = ExtensionBundleVerdictCache(maximumAge: 10, clock: clock)
+        let validator = ExtensionSecurityValidator(policy: .release, inspector: counter.inspector, bundleVerdicts: cache)
+        try validate(validator, app)
+        // Something the fingerprint cannot see broke the signature.
+        counter.bundlesSigned.value = false
+        clock.advance(by: 9)
+        XCTAssertNoThrow(try validate(validator, app))
+        clock.advance(by: 1)
+        XCTAssertThrowsError(try validate(validator, app))
+        XCTAssertEqual(cache.count, 0)
+        XCTAssertThrowsError(try validate(validator, app))
+        XCTAssertEqual(counter.bundleChecks.value, 3)
+    }
+
+    func testASymbolicLinkInTheFingerprintIsNeverCached() throws {
+        let app = try makeSignedLookingBundle(in: root)
+        let plist = app.appendingPathComponent("Contents/Info.plist")
+        let elsewhere = root.appendingPathComponent("Info.plist")
+        try FileManager.default.moveItem(at: plist, to: elsewhere)
+        XCTAssertEqual(symlink(elsewhere.path, plist.path), 0)
+        XCTAssertNil(ExtensionBundleFingerprint(bundleAt: app))
     }
 
     func testABundleReplacedWithAnIdenticalCopyIsCheckedAgain() throws {

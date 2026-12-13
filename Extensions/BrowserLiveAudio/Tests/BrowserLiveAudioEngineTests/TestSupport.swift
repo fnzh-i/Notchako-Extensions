@@ -195,6 +195,22 @@ final class FakeAdapterFactory: @unchecked Sendable {
     }
 }
 
+/// A fixed answer for the app's signature check, counting how often it was asked.
+final class FakeIntegrity: AdapterIntegrityChecking, @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock()
+    private var _checks = 0
+    let answer: AdapterIntegrity
+
+    init(_ answer: AdapterIntegrity = .valid) { self.answer = answer }
+
+    var checks: Int { lock.withLock { _checks } }
+
+    func check() -> AdapterIntegrity {
+        lock.withLock { _checks += 1 }
+        return answer
+    }
+}
+
 let fakeResources = AdapterResources(
     script: FileManager.default.temporaryDirectory.appendingPathComponent("Example.app/Contents/Resources/mediaremote-adapter.pl"),
     framework: FileManager.default.temporaryDirectory.appendingPathComponent("Example.app/Contents/Frameworks/MediaRemoteAdapter.framework"))

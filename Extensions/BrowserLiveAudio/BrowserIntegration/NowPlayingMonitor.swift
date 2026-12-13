@@ -22,11 +22,24 @@ public struct NowPlayingUpdate: Equatable, Sendable {
     public var event: NowPlayingEvent { NowPlayingEvent(info: snapshot, artworkID: artworkID) }
 }
 
+/// Why the adapter is not running although it was asked to.
+public enum NowPlayingProblem: Equatable, Sendable {
+    /// The app's own signature check failed, so the helper was not started.
+    case untrustedApp(OSStatus)
+    /// The helper process could not be started.
+    case helperDidNotStart
+}
+
 /// Follows what plays in any app, browsers included, through the vendored
 /// MediaRemote adapter, and sends it playback controls.
 ///
 /// While started, one adapter process streams changes as JSON lines. If it
 /// stops unexpectedly it is started again after `restartDelay`. `stop` ends it.
+///
+/// Before every start of the helper the app's own signature is checked
+/// (`AdapterIntegrityChecking`), and the helper gets a fixed minimal
+/// environment (`AdapterLaunch.minimalEnvironment`). If the check fails the
+/// helper does not run and the problem is reported instead.
 public final class NowPlayingMonitor: @unchecked Sendable {
     public static let defaultRestartDelay: TimeInterval = 3
 
@@ -34,6 +47,7 @@ public final class NowPlayingMonitor: @unchecked Sendable {
     public var isAvailable: Bool { resources != nil }
 
     private let processFactory: AdapterProcessFactory
+    private let integrity: AdapterIntegrityChecking
     private let callbackQueue: DispatchQueue
     private let restartDelay: TimeInterval
     private let queue = DispatchQueue(label: "notchako.nowplaying")
@@ -45,19 +59,24 @@ public final class NowPlayingMonitor: @unchecked Sendable {
     private var wanted = false
     private var launchCount = 0
     private var update: (@Sendable (NowPlayingUpdate) -> Void)?
+    private var problem: (@Sendable (NowPlayingProblem) -> Void)?
+    private var reportedUnsignedBuild = false
     private let parser = AdapterStreamParser()
     private var artworkID: String?
 
     /// - Parameters:
     ///   - resources: the adapter; by default looked up in the running app.
     ///   - processFactory: how processes are made (tests pass fakes).
+    ///   - integrity: checks the app before each start of the helper (tests pass fakes).
     ///   - callbackQueue: where updates are delivered.
     public init(resources: AdapterResources? = AdapterResources.locate(),
                 processFactory: @escaping AdapterProcessFactory = FoundationAdapterProcess.factory,
+                integrity: AdapterIntegrityChecking = BundleSignatureCheck(),
                 callbackQueue: DispatchQueue = .main,
                 restartDelay: TimeInterval = NowPlayingMonitor.defaultRestartDelay) {
         self.resources = resources
         self.processFactory = processFactory
+        self.integrity = integrity
         self.callbackQueue = callbackQueue
         self.restartDelay = restartDelay
         queue.setSpecific(key: queueKey, value: true)
@@ -65,10 +84,13 @@ public final class NowPlayingMonitor: @unchecked Sendable {
 
     deinit { process?.terminate() }
 
-    /// Starts following. `update` gets every change on the callback queue.
-    public func start(_ update: @escaping @Sendable (NowPlayingUpdate) -> Void) {
+    /// Starts following. `update` gets every change on the callback queue, and
+    /// `problem` hears when the helper could not be started.
+    public func start(_ update: @escaping @Sendable (NowPlayingUpdate) -> Void,
+                      problem: @escaping @Sendable (NowPlayingProblem) -> Void = { _ in }) {
         onQueue {
             self.update = update
+            self.problem = problem
             wanted = true
             launch()
         }
@@ -79,6 +101,7 @@ public final class NowPlayingMonitor: @unchecked Sendable {
         onQueue {
             wanted = false
             update = nil
+            problem = nil
             launchCount += 1
             process?.terminate()
             process = nil
@@ -87,19 +110,26 @@ public final class NowPlayingMonitor: @unchecked Sendable {
         }
     }
 
-    /// Sends a playback control. Invalid commands are ignored.
+    /// Sends a playback control. Invalid commands are ignored, and nothing
+    /// runs when the app's signature check fails.
     public func send(_ command: PlaybackCommand) {
         guard let resources, let arguments = AdapterCommand.arguments(for: command) else { return }
         let factory = processFactory
-        DispatchQueue.global(qos: .userInitiated).async {
-            let p = factory(AdapterLaunch(executableURL: AdapterResources.perl,
-                                          arguments: [resources.script.path, resources.framework.path] + arguments))
-            do {
-                try p.run()
-                p.waitUntilExit()
-            } catch {
-                Logger(subsystem: "dev.fnsh.notchako.audio", category: "nowplaying")
-                    .error("Playback command did not run")
+        queue.async { [self] in
+            if let refused = checkIntegrity() {
+                report(refused)
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let p = factory(AdapterLaunch(executableURL: AdapterResources.perl,
+                                              arguments: [resources.script.path, resources.framework.path] + arguments))
+                do {
+                    try p.run()
+                    p.waitUntilExit()
+                } catch {
+                    Logger(subsystem: "dev.fnsh.notchako.audio", category: "nowplaying")
+                        .error("Playback command did not run")
+                }
             }
         }
     }
@@ -108,6 +138,11 @@ public final class NowPlayingMonitor: @unchecked Sendable {
 
     private func launch() {
         guard wanted, process == nil, let resources else { return }
+        if let refused = checkIntegrity() {
+            // Trying again would not help: the app stays as it is until it is replaced.
+            report(refused)
+            return
+        }
         launchCount += 1
         let launch = launchCount
         parser.reset()
@@ -128,7 +163,30 @@ public final class NowPlayingMonitor: @unchecked Sendable {
         } catch {
             log.error("Now playing adapter did not start")
             process = nil
+            report(.helperDidNotStart)
         }
+    }
+
+    /// Nil when the helper may run.
+    private func checkIntegrity() -> NowPlayingProblem? {
+        switch integrity.check() {
+        case .valid:
+            return nil
+        case .unsignedDevelopmentBuild:
+            if !reportedUnsignedBuild {
+                reportedUnsignedBuild = true
+                log.notice("Development build without a bundle signature: the signature check before the adapter is skipped")
+            }
+            return nil
+        case .invalid(let status):
+            log.error("The app's signature check failed (\(status, privacy: .public)); the now playing adapter was not started")
+            return .untrustedApp(status)
+        }
+    }
+
+    private func report(_ value: NowPlayingProblem) {
+        guard let problem else { return }
+        callbackQueue.async { problem(value) }
     }
 
     private func received(_ data: Data, launch: Int) {
