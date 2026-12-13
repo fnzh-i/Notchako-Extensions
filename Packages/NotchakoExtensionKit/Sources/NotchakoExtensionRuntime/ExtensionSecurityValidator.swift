@@ -165,11 +165,16 @@ public struct ExtensionSecurityValidator: Sendable {
     public let inspector: any ExtensionCodeInspecting
     /// This process's own team, read once from its code signature.
     public let ownTeamIdentifier: String?
+    /// Bundles that already passed `validateBundle` and have not changed on
+    /// disk since. Shared by copies of this validator; `nil` checks every time.
+    public let bundleVerdicts: ExtensionBundleVerdictCache?
 
     public init(policy: ExtensionTrustPolicy = .release,
-                inspector: any ExtensionCodeInspecting = ExtensionSecurityInspector()) {
+                inspector: any ExtensionCodeInspecting = ExtensionSecurityInspector(),
+                bundleVerdicts: ExtensionBundleVerdictCache? = ExtensionBundleVerdictCache()) {
         self.policy = policy
         self.inspector = inspector
+        self.bundleVerdicts = bundleVerdicts
         let team = (try? inspector.identityOfCurrentProcess())?.teamIdentifier
         ownTeamIdentifier = team.flatMap { ExtensionCodeRequirement.isTeamIdentifier($0) ? $0 : nil }
     }
@@ -181,9 +186,32 @@ public struct ExtensionSecurityValidator: Sendable {
     }
 
     /// Throws `ExtensionError.untrusted` unless the app at `url` is trusted.
+    ///
+    /// The full check reads and hashes the whole app, so a passed verdict is
+    /// kept in `bundleVerdicts` until the app's fingerprint on disk changes.
+    /// The fingerprint is taken before the check and again after it; the
+    /// verdict is kept only when both match.
     @discardableResult
     public func validateBundle(at url: URL, allowedIdentifiers: Set<String>) throws -> ExtensionCodeIdentity {
-        try validate(allowedIdentifiers: allowedIdentifiers) { pin in try inspector.identity(ofBundleAt: url, pin: pin) }
+        let check = { try validate(allowedIdentifiers: allowedIdentifiers) { pin in try inspector.identity(ofBundleAt: url, pin: pin) } }
+        guard let cache = bundleVerdicts, let before = ExtensionBundleFingerprint(bundleAt: url) else { return try check() }
+        let path = url.standardizedFileURL.path
+        let pin = ownTeamIdentifier.map { ExtensionCodePin(team: $0, identifiers: allowedIdentifiers) }
+        if let identity = cache.identity(forBundleAt: path, fingerprint: before, allowedIdentifiers: allowedIdentifiers, pin: pin),
+           policy.evaluate(identity, ownTeamIdentifier: ownTeamIdentifier, allowedIdentifiers: allowedIdentifiers) == nil {
+            return identity
+        }
+        let identity: ExtensionCodeIdentity
+        do {
+            identity = try check()
+        } catch {
+            cache.remove(bundleAt: path)
+            throw error
+        }
+        if ExtensionBundleFingerprint(bundleAt: url) == before {
+            cache.store(identity, forBundleAt: path, fingerprint: before, allowedIdentifiers: allowedIdentifiers, pin: pin)
+        }
+        return identity
     }
 
     /// For a companion: the peer must be Notchako.

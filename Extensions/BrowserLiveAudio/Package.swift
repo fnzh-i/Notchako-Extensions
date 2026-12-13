@@ -30,6 +30,7 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .library(name: "BrowserLiveAudioEngine", targets: ["BrowserLiveAudioEngine"]),
+        .library(name: "BrowserLiveAudioService", targets: ["BrowserLiveAudioService"]),
         .executable(name: "BrowserLiveAudio", targets: ["BrowserLiveAudio"]),
     ],
     dependencies: [

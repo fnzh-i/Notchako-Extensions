@@ -98,6 +98,19 @@ final class HandshakeTests: XCTestCase {
         XCTAssertFalse(server.isHostConnected)
     }
 
+    func testARejectionSentBeforeTheHelloIsStillReported() async throws {
+        let (hostEnd, companionEnd) = ExtensionInMemoryTransport.pair()
+        let rejection = ExtensionRejection(code: .busy, message: "Busy.")
+        try await sendFrame(ExtensionFrame(kind: .reject, session: ExtensionFrame.noSession, sequence: 1,
+                                           topic: ExtensionRejection.topic, payload: try ExtensionJSON.encode(rejection)),
+                            on: companionEnd)
+        companionEnd.close()
+        await assertThrows(.rejected(.busy, "Busy.")) {
+            try await ExtensionHostConnection.open(transport: hostEnd, descriptor: testDescriptor, host: testHost,
+                                                   validator: trustingValidator)
+        }
+    }
+
     func testSecondConnectionIsBusy() async throws {
         let server = makeServer()
         let first = try await openInMemory(to: server)

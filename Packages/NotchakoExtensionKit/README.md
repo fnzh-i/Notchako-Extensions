@@ -16,8 +16,15 @@ The design decisions behind it are in `../../Documentation/architecture.md`
 |---|---|
 | `NotchakoExtensionKit` | Value types and the wire format: manifest, descriptor, capabilities, permissions, compatibility, lifecycle, activities, commands, events, errors, frames. Foundation only. |
 | `NotchakoExtensionRuntime` | Sockets, the connection on both ends, signature checks, discovery, the registry and the host session helper. |
-| `NotchWhoContract` | The messages NotchWho and Notchako exchange, and NotchWho's allow-list entry. |
+| `NotchWhoContract` | The messages NotchWho and Notchako exchange, NotchWho's allow-list entry and its `facialRecognition` capability. |
 | `BrowserLiveAudioContract` | The messages Browser Live Audio and Notchako exchange, and its allow-list entry. |
+
+Anything that names one companion lives in that companion's contract target,
+never in the core kit. A host built without NotchWho does not link
+`NotchWhoContract`, so its binary carries nothing NotchWho-specific. That is
+why `ExtensionCapability.facialRecognition` is declared in `NotchWhoContract`:
+code that imports it still writes `.facialRecognition`, and the value on the
+wire is still `"facialRecognition"`.
 
 `Tools/extensionkit-probe` is a small command-line tool for checking a
 connection by hand (see below).
@@ -65,6 +72,18 @@ state it shows is always `record.state`, which is derived from the facts in
 
 Lower-level pieces exist for hosts that need them: `ExtensionDiscovery`,
 `ExtensionSocketTransport.connect` and `ExtensionHostConnection.open`.
+
+Discovery and every connection attempt check the companion's signature on
+disk. That check reads and hashes the whole app, so the validator remembers a
+passed verdict in `validator.bundleVerdicts` (an `ExtensionBundleVerdictCache`,
+shared by copies of the validator, at most 8 apps). The verdict is reused only
+while the app's fingerprint is unchanged: device, inode, size, modification
+and change times of the app folder, `Contents`, `Contents/Info.plist`,
+`Contents/MacOS`, the main executable and
+`Contents/_CodeSignature/CodeResources`. Updating or replacing the app changes
+it, and the next check is a full one. A failed check is never remembered. The
+check of the running companion on each connection is never cached. Pass
+`bundleVerdicts: nil` to check every time, or call `removeAll()` to start over.
 
 ## How a companion uses it
 
@@ -123,9 +142,11 @@ connection. Three of them close it.
   connection. A length prefix over 256 KiB ends it before any of the body is
   read. Unknown topics are ignored.
 - **Nothing grows without bound.** Outgoing messages wait in a queue of 64.
-  Replaceable messages (levels, phases) replace their unsent older copy. A
-  queue full of messages that cannot be replaced closes the connection as
-  overloaded. Reading pauses when the consumer falls behind.
+  A replaceable message (levels, phases) drops its unsent older copy and
+  joins the back of the queue, so messages arrive in the order they were
+  sent: a newer phase never overtakes a result queued before it. A queue
+  full of messages that cannot be replaced closes the connection as
+  overloaded. Messages queued before a goodbye are still sent, in order. Reading pauses when the consumer falls behind.
 - **No timers while idle.** Keepalive runs only while connected. Reconnecting
   after a crash happens a few times with growing delays, and only while the
   host still needs the companion.

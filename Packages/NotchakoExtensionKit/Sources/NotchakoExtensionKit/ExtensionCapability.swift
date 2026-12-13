@@ -10,8 +10,8 @@ public struct ExtensionCapability: RawRepresentable, Hashable, Codable, Sendable
     public var description: String { rawValue }
     public var isWellFormed: Bool { ExtensionText.isToken(rawValue) }
 
-    /// On-device face verification (NotchWho).
-    public static let facialRecognition: ExtensionCapability = "facialRecognition"
+    // Capabilities that belong to a single companion are declared in its
+    // contract target, so hosts built without that companion carry no trace of it.
     /// Live audio levels for the music bars.
     public static let audioVisualization: ExtensionCapability = "audioVisualization"
     /// What is playing in any app, including browsers, plus playback controls.

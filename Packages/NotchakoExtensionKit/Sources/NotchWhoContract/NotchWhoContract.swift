@@ -7,6 +7,12 @@ import NotchakoExtensionKit
 // frame, a face crop, an embedding, a similarity score, a template, a key or a
 // credential, and none may ever be added.
 
+public extension ExtensionCapability {
+    /// On-device face verification (NotchWho). Lives here, not in the core
+    /// kit, so a host built without NotchWho never contains it.
+    static let facialRecognition: ExtensionCapability = "facialRecognition"
+}
+
 /// NotchWho's entry in the host's allow-list. Shared so both sides agree on it.
 public enum NotchWhoExtension {
     public static let identifier: ExtensionIdentifier = "dev.fnsh.notchwho"

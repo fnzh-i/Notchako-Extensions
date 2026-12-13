@@ -233,4 +233,12 @@ final class WireFormatTests: XCTestCase {
         XCTAssertEqual(Set(all.map(\.urlScheme)).count, all.count)
         XCTAssertEqual(Set(all.map(\.bundleIdentifier)).count, all.count)
     }
+
+    func testFacialRecognitionKeepsItsWireValueInTheNotchWhoContract() throws {
+        XCTAssertEqual(ExtensionCapability.facialRecognition.rawValue, "facialRecognition")
+        XCTAssertTrue(ExtensionCapability.facialRecognition.isWellFormed)
+        XCTAssertTrue(NotchWhoExtension.descriptor.capabilities.contains(.facialRecognition))
+        let decoded = try JSONDecoder().decode([ExtensionCapability].self, from: Data(#"["facialRecognition"]"#.utf8))
+        XCTAssertEqual(decoded, [.facialRecognition])
+    }
 }

@@ -226,10 +226,11 @@ final class ExtensionChannel<Inbound: Sendable>: @unchecked Sendable {
 
     // MARK: Sending
 
-    /// Queues a command or event without waiting. A replaceable message takes
-    /// the place of an unsent one with the same topic. When the queue is full
-    /// the oldest replaceable message is dropped; if there is none the
-    /// connection closes as overloaded.
+    /// Queues a command or event without waiting. A replaceable message drops
+    /// an unsent one with the same topic and joins the back of the queue, so
+    /// it never overtakes anything queued after the one it replaces. When the
+    /// queue is full the oldest replaceable message is dropped; if there is
+    /// none the connection closes as overloaded.
     func enqueue(topic: String, payload: Data, replaceable: Bool) throws {
         guard isValidTopic(topic) else { throw ExtensionError.protocolViolation("The topic is not valid.") }
         let length = ExtensionWire.headerBytes + topic.utf8.count + payload.count
@@ -238,9 +239,9 @@ final class ExtensionChannel<Inbound: Sendable>: @unchecked Sendable {
         let result: EnqueueResult = state.withLock { state in
             guard state.end == nil, state.goodbye == nil else { return .closed }
             let message = Outgoing(topic: topic, payload: payload, replaceable: replaceable)
+            // At most one unsent replaceable message per topic is ever queued.
             if replaceable, let index = state.queue.firstIndex(where: { $0.replaceable && $0.topic == topic }) {
-                state.queue[index] = message
-                return .queued(nil)
+                state.queue.remove(at: index)
             }
             if state.queue.count >= options.outgoingQueueLimit {
                 guard let oldest = state.queue.firstIndex(where: \.replaceable) else { return .overloaded }

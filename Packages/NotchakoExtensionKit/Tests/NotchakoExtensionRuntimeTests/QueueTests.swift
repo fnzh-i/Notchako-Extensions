@@ -8,14 +8,15 @@ final class QueueTests: XCTestCase {
     /// byte, so the writer blocks on its first frame. Tests end these by
     /// dropping the peer: a goodbye to a peer that never reads could only
     /// finish on the goodbye timer.
-    private func stalledConnection(limit: Int = ExtensionRuntime.outgoingQueueLimit) async throws
+    private func stalledConnection(limit: Int = ExtensionRuntime.outgoingQueueLimit,
+                                   clock: any ExtensionClock = ExtensionSystemClock()) async throws
         -> (ExtensionHostConnection, RawPeer) {
         let (hostEnd, companionEnd) = ExtensionInMemoryTransport.pair(capacity: 1)
         let raw = RawPeer(companionEnd)
         async let session = raw.acceptHello()
         let connection = try await ExtensionHostConnection.open(
             transport: hostEnd, descriptor: testDescriptor, host: testHost, validator: trustingValidator,
-            options: ExtensionConnectionOptions(outgoingQueueLimit: limit))
+            options: ExtensionConnectionOptions(clock: clock, outgoingQueueLimit: limit))
         _ = try await session
         try connection.send(ExtensionCommand(topic: "block"))
         await waitUntil { connection.channel.pendingOutgoingCount == 0 }
@@ -39,6 +40,75 @@ final class QueueTests: XCTestCase {
         }
         XCTAssertEqual(received, ["block=", "levels=5", "phase=p5", "once=x", "once=y"])
         raw.transport.close()
+    }
+
+    /// Reads command frames as "topic=payload" until `count` arrived.
+    private func readCommands(_ raw: RawPeer, count: Int) async throws -> [String] {
+        var received: [String] = []
+        while received.count < count {
+            let frame = try await raw.read()
+            if frame.kind == .command { received.append("\(frame.topic)=\(String(decoding: frame.payload, as: UTF8.self))") }
+        }
+        return received
+    }
+
+    func testNewerReplaceableMessageDoesNotOvertakeEarlierMessages() async throws {
+        let (connection, raw) = try await stalledConnection()
+        try connection.send(ExtensionCommand(topic: "phase", payload: Data("A".utf8)), replaceable: true)
+        try connection.send(ExtensionCommand(topic: "result", payload: Data("R".utf8)))
+        try connection.send(ExtensionCommand(topic: "phase", payload: Data("B".utf8)), replaceable: true)
+        XCTAssertEqual(connection.queuedOutgoingCount, 2)
+        let received = try await readCommands(raw, count: 3)
+        XCTAssertEqual(received, ["block=", "result=R", "phase=B"])
+        raw.transport.close()
+    }
+
+    func testReplacementKeepsTheOrderOfEverythingElse() async throws {
+        let (connection, raw) = try await stalledConnection()
+        try connection.send(ExtensionCommand(topic: "levels", payload: Data("1".utf8)), replaceable: true)
+        try connection.send(ExtensionCommand(topic: "phase", payload: Data("A".utf8)), replaceable: true)
+        try connection.send(ExtensionCommand(topic: "result", payload: Data("R".utf8)))
+        try connection.send(ExtensionCommand(topic: "levels", payload: Data("2".utf8)), replaceable: true)
+        try connection.send(ExtensionCommand(topic: "other", payload: Data("O".utf8)))
+        try connection.send(ExtensionCommand(topic: "phase", payload: Data("B".utf8)), replaceable: true)
+        let received = try await readCommands(raw, count: 5)
+        XCTAssertEqual(received, ["block=", "result=R", "levels=2", "other=O", "phase=B"])
+        raw.transport.close()
+    }
+
+    func testReplacingInAFullQueueKeepsOrderAndDoesNotOverload() async throws {
+        let (connection, raw) = try await stalledConnection(limit: 3)
+        try connection.send(ExtensionCommand(topic: "phase", payload: Data("A".utf8)), replaceable: true)
+        try connection.send(ExtensionCommand(topic: "r1"))
+        try connection.send(ExtensionCommand(topic: "r2"))
+        // Full. The newer phase frees the older one's slot and goes to the back.
+        try connection.send(ExtensionCommand(topic: "phase", payload: Data("B".utf8)), replaceable: true)
+        XCTAssertNil(connection.currentEnd)
+        XCTAssertEqual(connection.queuedOutgoingCount, 3)
+        let received = try await readCommands(raw, count: 4)
+        XCTAssertEqual(received, ["block=", "r1=", "r2=", "phase=B"])
+        raw.transport.close()
+    }
+
+    func testMessagesQueuedBeforeAGoodbyeArriveInOrder() async throws {
+        let clock = ManualClock()
+        let (connection, raw) = try await stalledConnection(clock: clock)
+        try connection.send(ExtensionCommand(topic: "phase", payload: Data("A".utf8)), replaceable: true)
+        try connection.send(ExtensionCommand(topic: "shutdown"))
+        try connection.send(ExtensionCommand(topic: "phase", payload: Data("B".utf8)), replaceable: true)
+        let closing = Task { await connection.close(.hostQuit) }
+        await waitUntil { connection.channel.pendingOutgoingCount == 2 && clock.sleeperCount >= 2 }
+        XCTAssertThrowsError(try connection.send(ExtensionCommand(topic: "late"), replaceable: true))
+        var received: [String] = []
+        while true {
+            let frame = try await raw.read()
+            if frame.kind == .command { received.append("\(frame.topic)=\(String(decoding: frame.payload, as: UTF8.self))") }
+            if frame.kind == .goodbye { break }
+        }
+        XCTAssertEqual(received, ["block=", "shutdown=", "phase=B"])
+        await closing.value
+        let end = await connection.end
+        XCTAssertEqual(end, .goodbye(.hostQuit, fromPeer: false))
     }
 
     func testOverflowOfIrreplaceableMessagesCloses() async throws {

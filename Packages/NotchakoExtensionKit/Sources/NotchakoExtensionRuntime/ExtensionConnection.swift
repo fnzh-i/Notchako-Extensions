@@ -56,8 +56,13 @@ public final class ExtensionHostConnection: Sendable {
             let (frame, welcome) = try await withDeadline(options.handshakeTimeout, clock: options.clock,
                                                           timeoutError: ExtensionError.timeout(.handshake),
                                                           onTimeout: { transport.close() }) {
-                try await sendFrame(helloFrame, on: transport)
-                let frame = try await reader.next(from: transport)
+                // A companion that refuses (busy, for one) may answer and close
+                // before the hello is written. Its rejection is still worth reading.
+                var sendFailure: (any Error)?
+                do { try await sendFrame(helloFrame, on: transport) } catch { sendFailure = error }
+                let frame: ExtensionFrame
+                do { frame = try await reader.next(from: transport) } catch { throw sendFailure ?? error }
+                if let sendFailure, frame.kind != .reject { throw sendFailure }
                 return (frame, try Self.welcome(from: frame))
             }
 
