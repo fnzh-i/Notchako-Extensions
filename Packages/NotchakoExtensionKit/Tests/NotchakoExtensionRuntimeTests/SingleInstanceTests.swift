@@ -18,17 +18,23 @@ final class SingleInstanceTests: XCTestCase {
             let folder = directory.appendingPathComponent("r\(round)", isDirectory: true)
             let winners = Box<[ExtensionSocketListener]>([])
             let others = Box<[String]>([])
+            let accepted = Box<[ExtensionSocketTransport]>([])
             DispatchQueue.concurrentPerform(iterations: contenders) { _ in
                 do {
                     let listener = try ExtensionSocketListener(directory: folder, socketName: "t")
-                    // Accept at once, as a companion does, so the others' probes do not fill the backlog.
-                    listener.start { $0.close() }
+                    // Accept promptly, but hold the peer until the probe has finished
+                    // obtaining credentials. Closing it immediately races the client's
+                    // socket configuration on macOS 15; this test is about listener ownership.
+                    listener.start { transport in accepted.mutate { $0.append(transport) } }
                     winners.mutate { $0.append(listener) }
                 } catch {
                     others.mutate { $0.append("\(error)") }
                 }
             }
-            defer { winners.value.forEach { $0.close() } }
+            defer {
+                winners.value.forEach { $0.close() }
+                accepted.value.forEach { $0.close() }
+            }
             XCTAssertEqual(winners.value.count, 1, "round \(round): \(others.value)")
             XCTAssertEqual(Set(others.value), contenders > 1 ? ["\(ExtensionSocketError.alreadyListening)"] : [],
                            "round \(round)")

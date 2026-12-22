@@ -64,6 +64,7 @@ let package = Package(
             dependencies: [
                 "BrowserLiveAudioService",
                 "BrowserLiveAudioEngine",
+                .product(name: "NotchakoExtensionRuntime", package: "NotchakoExtensionKit"),
             ],
             path: ".",
             exclude: everythingBut(["App"]),

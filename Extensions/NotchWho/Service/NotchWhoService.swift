@@ -240,16 +240,17 @@ public final class NotchWhoService {
         server?.accept(transport)
     }
 
-    /// Stops sessions, says goodbye (reason `shutdown`, which Notchako reads as
-    /// "the user quit it") and removes the socket file. Call before the app quits.
-    public func stop() async {
+    /// Stops sessions, says goodbye and removes the socket file. Call before
+    /// the app quits. User quits report shutdown; automatic idle quits allow
+    /// a replacement host to reconnect.
+    public func stop(reason: ExtensionGoodbye.Reason = .shutdown) async {
         guard !stopped else { return }
         stopped = true
         idleTimer?.cancel()
         idleTimer = nil
         await engine.stopAndWait()
         endActivity()
-        if let server { await server.stop(.shutdown) }
+        if let server { await server.stop(reason) }
         commandLoop?.cancel()
         commandLoop = nil
         server = nil
