@@ -297,8 +297,12 @@ import Testing
     }
 
     @Test func preprocessingMeanAndScale() throws {
-        let shared = try TensorPreprocessor(tiny(.rgb, mean: [127.5], scale: [1 / 127.5])).values(from: sample(), layout: .chw)
-        #expect(shared.prefix(4).map { ($0 * 1000).rounded() / 1000 } == [1, -1, -1, 1])
+        // Explicit Float arithmetic also compiles under the macOS 15 runner's Swift toolchain.
+        let scale: Float = 1 / 127.5
+        let shared = try TensorPreprocessor(tiny(.rgb, mean: [127.5], scale: [scale])).values(from: sample(), layout: .chw)
+        let rounded: [Float] = shared.prefix(4).map { ($0 * 1000).rounded() / 1000 }
+        let expected: [Float] = [1, -1, -1, 1]
+        #expect(rounded == expected)
         // Per-channel values apply in output channel order.
         let perChannel = try TensorPreprocessor(tiny(.rgb, mean: [255, 0, 100], scale: [1, 2, 0.5])).values(from: sample(), layout: .chw)
         #expect(perChannel == [0, -255, -255, 0,   0, 510, 0, 510,   -50, -50, 77.5, 77.5])
