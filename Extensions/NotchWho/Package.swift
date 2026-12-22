@@ -63,6 +63,7 @@ let package = Package(
             dependencies: [
                 "NotchWhoService",
                 "NotchWhoEngine",
+                .product(name: "NotchakoExtensionRuntime", package: "NotchakoExtensionKit"),
                 .product(name: "NotchakoExtensionKit", package: "NotchakoExtensionKit"),
                 .product(name: "NotchWhoContract", package: "NotchakoExtensionKit"),
             ],

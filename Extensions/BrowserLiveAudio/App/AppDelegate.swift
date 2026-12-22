@@ -1,5 +1,6 @@
 import AppKit
 import BrowserLiveAudioService
+import NotchakoExtensionRuntime
 import os
 
 /// Starts the service, decides whether to show the window (architecture
@@ -16,8 +17,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, LiveAudioServiceDelega
     private var finishedLaunching = false
     /// A URL that arrived before launching finished.
     private var pendingRequest: LaunchRequest?
-    private var readyToTerminate = false
-    private var terminating = false
+    private lazy var termination = CompanionTerminationCoordinator(
+        prepare: { [weak self] reason in
+            guard let self else { return }
+            self.indicator?.remove()
+            self.indicator = nil
+            await self.service.prepareToQuit(reason: reason)
+        },
+        terminate: { NSApp.terminate(nil) },
+        reply: { NSApp.reply(toApplicationShouldTerminate: true) })
 
     // MARK: Launch
 
@@ -72,17 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, LiveAudioServiceDelega
     /// Stops capture and the adapter process, says goodbye to Notchako and
     /// removes the socket before the process ends.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if readyToTerminate { return .terminateNow }
-        guard !terminating else { return .terminateLater }
-        terminating = true
-        indicator?.remove()
-        indicator = nil
-        Task { @MainActor in
-            await service.prepareToQuit()
-            readyToTerminate = true
-            sender.reply(toApplicationShouldTerminate: true)
-        }
-        return .terminateLater
+        termination.applicationShouldTerminate() ? .terminateNow : .terminateLater
     }
 
     /// `kill` and Ctrl-C take the same path as Quit, so no adapter process
@@ -91,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, LiveAudioServiceDelega
         for signalNumber in [SIGTERM, SIGINT, SIGHUP] {
             signal(signalNumber, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
-            source.setEventHandler { NSApp.terminate(nil) }
+            source.setEventHandler { [weak self] in self?.termination.requestQuit() }
             source.resume()
             signalSources.append(source)
         }
@@ -104,10 +102,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, LiveAudioServiceDelega
     }
 
     func liveAudioService(_ service: LiveAudioService, showCaptureIndicator visible: Bool) {
-        if visible, indicator == nil, !terminating {
+        if visible, indicator == nil, !termination.isTerminating {
             indicator = CaptureIndicator(
                 openSettings: { [weak self] in self?.settingsWindow.show(.general) },
-                quit: { NSApp.terminate(nil) })
+                quit: { [weak self] in self?.termination.requestQuit() })
         } else if !visible {
             indicator?.remove()
             indicator = nil
@@ -115,14 +113,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, LiveAudioServiceDelega
     }
 
     func liveAudioServiceShouldQuit(_ service: LiveAudioService) {
-        NSApp.terminate(nil)
+        // An automatic quit must not tell a newly connected replacement host
+        // that the user intentionally shut this extension down.
+        termination.requestQuit(reason: .idle)
     }
 
     func liveAudioService(_ service: LiveAudioService, couldNotListen problem: LiveAudioService.ListenProblem) {
         // The socket is the single-instance lock: the copy that holds it stays.
         if problem == .anotherCopyIsRunning {
             log.notice("Another copy is running; quitting")
-            NSApp.terminate(nil)
+            termination.requestQuit(reason: .idle)
         }
     }
 }

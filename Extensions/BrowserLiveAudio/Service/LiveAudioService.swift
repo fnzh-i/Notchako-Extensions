@@ -106,6 +106,7 @@ public final class LiveAudioService {
     @ObservationIgnored private var lastPublished: ExtensionStatusReport?
 
     // What Notchako asked for on the current connection.
+    @ObservationIgnored private var hostSession: UUID?
     @ObservationIgnored private var captureRequest: AudioCaptureCommand?
     @ObservationIgnored private var nowPlayingWanted = false
     @ObservationIgnored private var suspendedByHost = false
@@ -214,19 +215,21 @@ public final class LiveAudioService {
         updateIdleTimer()
     }
 
-    /// Stops capture and the adapter, says goodbye (`shutdown`) to a connected
-    /// Notchako, which reads it as "the user quit it", and removes the socket.
-    public func prepareToQuit() async {
+    /// Stops capture and the adapter, says goodbye to a connected Notchako,
+    /// and removes the socket. User quits report shutdown; automatic idle
+    /// quits must allow a new host to reconnect instead of suppressing it.
+    public func prepareToQuit(reason: ExtensionGoodbye.Reason = .shutdown) async {
         guard !stopped else { return }
         stopped = true
         idleWork?.cancel()
         idleWork = nil
         stopAllWork()
         let server = self.server
-        await server?.stop(.shutdown)
+        await server?.stop(reason)
         commandTask?.cancel()
         isListening = false
         isHostConnected = false
+        hostSession = nil
         updateIndicator()
     }
 
@@ -273,7 +276,18 @@ public final class LiveAudioService {
     // MARK: - Connection
 
     private func hostConnected(_ info: ExtensionCompanionServer.HostInfo) {
-        isHostConnected = server?.isHostConnected ?? false
+        // An old connected callback can arrive after the host already left.
+        guard !stopped, !quitRequested, server?.host?.session == info.session else { return }
+        adoptCurrentHost()
+    }
+
+    /// Commands may arrive before the connected callback, and callbacks from
+    /// the previous host may still be queued when a replacement connects.
+    private func adoptCurrentHost() {
+        guard let session = server?.host?.session, session != hostSession else { return }
+        if hostSession != nil { stopAllWork() }
+        hostSession = session
+        isHostConnected = true
         log.notice("Notchako connected")
         publishStatus()
         updateIdleTimer()
@@ -282,7 +296,14 @@ public final class LiveAudioService {
     /// Notchako said goodbye or the connection dropped. Capture and the
     /// adapter exist only for Notchako, so both stop at once.
     private func hostGone(_ end: ExtensionConnectionEnd) {
-        isHostConnected = server?.isHostConnected ?? false
+        guard !stopped else { return }
+        // The old callback must not quit or clear a replacement host's work.
+        if server?.host != nil {
+            adoptCurrentHost()
+            return
+        }
+        isHostConnected = false
+        hostSession = nil
         stopAllWork()
         switch end {
         case .goodbye(let reason, fromPeer: true):
@@ -315,6 +336,7 @@ public final class LiveAudioService {
 
     private func handle(_ command: ExtensionCommand) {
         guard let server, !stopped, !quitRequested else { return }
+        adoptCurrentHost()
         switch command.topic {
         case ExtensionLifecycleCommand.topic:
             guard let lifecycle = server.decode(command, as: ExtensionLifecycleCommand.self) else { return }

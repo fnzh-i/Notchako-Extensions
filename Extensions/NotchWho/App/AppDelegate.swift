@@ -1,6 +1,7 @@
 import AppKit
 import NotchWhoEngine
 import NotchWhoService
+import NotchakoExtensionRuntime
 
 /// Launch modes (architecture section 9):
 /// - started by Notchako (`notchako-notchwho://background` or `--background`): no window;
@@ -18,7 +19,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NotchWhoServiceDelegat
     private var didFinishLaunching = false
     /// A request that arrived by URL before launch finished.
     private var pendingRequest: NotchWhoLaunchRequest?
-    private var terminating = false
+    private lazy var termination = CompanionTerminationCoordinator(
+        prepare: { [weak self] reason in
+            guard let self else { return }
+            self.presenter.close()
+            await self.service.stop(reason: reason)
+        },
+        terminate: { NSApp.terminate(nil) },
+        reply: { NSApp.reply(toApplicationShouldTerminate: true) })
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.make()
@@ -72,15 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NotchWhoServiceDelegat
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !terminating else { return .terminateLater }
-        terminating = true
-        // Stops sessions, says goodbye to Notchako and removes the socket file.
-        presenter.close()
-        Task { @MainActor in
-            await service.stop()
-            NSApp.reply(toApplicationShouldTerminate: true)
-        }
-        return .terminateLater
+        termination.applicationShouldTerminate() ? .terminateNow : .terminateLater
     }
 
     private func apply(_ request: NotchWhoLaunchRequest) {
@@ -97,12 +97,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NotchWhoServiceDelegat
     }
 
     func notchWhoServiceShouldQuit(_ service: NotchWhoService) {
-        NSApp.terminate(nil)
+        termination.requestQuit(reason: .idle)
     }
 
     func notchWhoService(_ service: NotchWhoService, couldNotListen problem: NotchWhoListenProblem) {
         // The socket is the single-instance lock: the copy that holds it stays.
-        if problem == .anotherCopyRunning { NSApp.terminate(nil) }
+        if problem == .anotherCopyRunning { termination.requestQuit(reason: .idle) }
         // Any other problem leaves the window usable on its own; it explains what is missing.
     }
 }

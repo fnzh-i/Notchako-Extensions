@@ -144,6 +144,21 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(harness.nowPlaying.isRunning)
     }
 
+    func testAutomaticQuitDoesNotReportUserShutdownToReplacementHost() async throws {
+        let first = try await start()
+        try await runEverything(first)
+        try await first.sayGoodbye(.hostQuit)
+        await expect { self.harness.delegate.quitRequests == 1 }
+        // A new host can reach the old listener in the brief gap before
+        // automatic cleanup. It must be allowed to retry after the old app exits.
+        let second = try await RawHost.connect(to: harness.server)
+        await harness.service.prepareToQuit(reason: .idle)
+        await expect { second.goodbye == .idle }
+        XCTAssertFalse(harness.service.isListening)
+        XCTAssertFalse(harness.levels.isRunning)
+        XCTAssertFalse(harness.nowPlaying.isRunning)
+    }
+
     func testGoodbyeBecauseTurnedOffQuitsUnlessTheWindowIsOpen() async throws {
         let host = try await start()
         harness.service.setWindowOpen(true)
